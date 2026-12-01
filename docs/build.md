@@ -468,9 +468,9 @@ This version of the backend targets TinyStories-15M (`stories15M-q4_0.gguf`, the
 
 All other ops and types run on the CPU.
 
-The [HRX kernel inventory](backend/hrx-kernels.md) lists the Loom entry points and helpers for each GGML operation and links to their source files. The HRX build also writes a copy to `build/ggml/src/ggml-hrx/hrx-kernels.md`.
+The [HRX kernel inventory](backend/hrx-kernels.md) lists each GGML operation with its kernel count and links to the selectable Loom entry points. The HRX build also writes a copy to `build/ggml/src/ggml-hrx/hrx-kernels.md`.
 
-To register a kernel, edit [kernels.json](../ggml/src/ggml-hrx/kernels.json). Each group maps GGML op names to their handwritten `ggml_hrx_supports_*` and `ggml_hrx_op_*` functions. Its modules declare the Loom source, exported kernels, and libraries passed to the JIT. Use `helpers` for intermediate steps in a multi-kernel implementation. The op function selects a declared entry point and supplies its runtime configuration.
+To register a kernel, edit [kernels.json](../ggml/src/ggml-hrx/kernels.json). Each group maps GGML op names to their handwritten `ggml_hrx_supports_*` and `ggml_hrx_op_*` functions. Its modules declare the Loom source, exported kernels, and libraries passed to the JIT. Use `helpers` for a kernel dispatched as an intermediate step. List shared Loom code such as quantization motifs under `libraries`. The op function selects a declared entry point and supplies its runtime configuration.
 
 After changing registrations, refresh the checked-in inventory from the repository root:
 

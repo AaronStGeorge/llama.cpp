@@ -31,11 +31,8 @@ def generate(manifest, output, inventory):
     handlers = set()
     cases = []
     rows = []
-    n_entries = 0
-    n_helpers = 0
     for group in groups:
         entries = []
-        helpers = []
         for module in group["modules"]:
             source = module["source"]
             libraries = module.get("libraries", [])
@@ -51,21 +48,17 @@ def generate(manifest, output, inventory):
                 values = ", ".join(sources[path] for path in libraries)
                 cpp.append(f"static constexpr ggml_hrx_loom_source {deps}[] = {{ {values} }};")
             link = source_link(kernel_dir / source, inventory.parent)
-            for role, refs in (("kernels", entries), ("helpers", helpers)):
-                for symbol in module.get(role, []):
-                    header.append(f"extern const ggml_hrx_loom_compile_options {symbol};")
-                    cpp.append(f'const ggml_hrx_loom_compile_options {symbol} = '
-                               f'{{ {sources[source]}, {deps}, {len(libraries)}, nullptr, 0, "{symbol}" }};')
-                    refs.append(f"[`{symbol}`](<{link}>)")
+            kernels = module.get("kernels", [])
+            entries.extend(f"[`{symbol}`](<{link}>)" for symbol in kernels)
+            for symbol in kernels + module.get("helpers", []):
+                header.append(f"extern const ggml_hrx_loom_compile_options {symbol};")
+                cpp.append(f'const ggml_hrx_loom_compile_options {symbol} = '
+                           f'{{ {sources[source]}, {deps}, {len(libraries)}, nullptr, 0, "{symbol}" }};')
 
-        ops = group["ops"]
-        for op, handler in ops.items():
+        for op, handler in group["ops"].items():
             handlers.add(handler)
             cases.append(f"        case GGML_OP_{op}: return {{ ggml_hrx_supports_{handler}, ggml_hrx_op_{handler} }};")
-        names = ", ".join(f"`GGML_OP_{op}`" for op in ops)
-        rows.append(f"| {names} | {len(entries)} | {', '.join(entries)} | {', '.join(helpers)} |")
-        n_entries += len(entries)
-        n_helpers += len(helpers)
+            rows.append(f"| `GGML_OP_{op}` | {len(entries)} | {', '.join(entries)} |")
 
     for handler in sorted(handlers):
         header.append(f"bool ggml_hrx_supports_{handler}(const ggml_hrx_device_context *, const ggml_tensor *);")
@@ -73,8 +66,7 @@ def generate(manifest, output, inventory):
     cpp.extend(["", "ggml_hrx_op_handler ggml_hrx_lookup_op(ggml_op op) {", "    switch (op) {",
                 *cases, "        default: return {};", "    }", "}"])
     docs = ["<!-- Generated from kernels.json by generate-kernels.py. -->", "", "# HRX Loom kernels", "",
-            f"Distinct implementations: {n_entries}. Helper kernels: {n_helpers}.", "",
-            "| GGML ops | Kernels per op | Loom entry points | Helpers |", "| --- | ---: | --- | --- |", *rows]
+            "| GGML op | Kernels per op | Loom entry points |", "| --- | ---: | --- |", *rows]
     # Make compares the primary output timestamp with every input.
     (output / "ggml-hrx-kernels.cpp").write_text("\n".join(cpp) + "\n", encoding="utf-8")
     for path, lines in [(output / "ggml-hrx-ops.h", header), (inventory, docs)]:
