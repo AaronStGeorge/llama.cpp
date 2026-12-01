@@ -468,9 +468,15 @@ This version of the backend targets TinyStories-15M (`stories15M-q4_0.gguf`, the
 
 All other ops and types run on the CPU.
 
-The HRX build writes a kernel inventory to `build/ggml/src/ggml-hrx/hrx-kernels.md`. It lists each GGML operation with its selectable Loom entry points, their source files, and any helper kernels used during dispatch.
+The [HRX kernel inventory](backend/hrx-kernels.md) lists the Loom entry points and helpers for each GGML operation and links to their source files. The HRX build also writes a copy to `build/ggml/src/ggml-hrx/hrx-kernels.md`.
 
 To register a kernel, edit [kernels.json](../ggml/src/ggml-hrx/kernels.json). Each group maps GGML op names to their handwritten `ggml_hrx_supports_*` and `ggml_hrx_op_*` functions. Its modules declare the Loom source, exported kernels, and libraries passed to the JIT. Use `helpers` for intermediate steps in a multi-kernel implementation. The op function selects a declared entry point and supplies its runtime configuration.
+
+After changing registrations, refresh the checked-in inventory from the repository root:
+
+```bash
+python3 ggml/src/ggml-hrx/generate-kernels.py ggml/src/ggml-hrx/kernels.json build/ggml/src/ggml-hrx docs/backend/hrx-kernels.md
+```
 
 ## Vulkan
 

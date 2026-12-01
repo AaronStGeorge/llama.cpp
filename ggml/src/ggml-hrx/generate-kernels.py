@@ -22,7 +22,7 @@ def source_link(path, output):
         return path.resolve().as_uri()
 
 
-def generate(manifest, output):
+def generate(manifest, output, inventory):
     groups = json.loads(manifest.read_text(encoding="utf-8"))
     kernel_dir = manifest.parent / "kernels"
     header = ['#pragma once', '#include "ggml-hrx-common.h"', '']
@@ -50,7 +50,7 @@ def generate(manifest, output):
                 deps = f"deps_{len(cpp)}"
                 values = ", ".join(sources[path] for path in libraries)
                 cpp.append(f"static constexpr ggml_hrx_loom_source {deps}[] = {{ {values} }};")
-            link = source_link(kernel_dir / source, output)
+            link = source_link(kernel_dir / source, inventory.parent)
             for role, refs in (("kernels", entries), ("helpers", helpers)):
                 for symbol in module.get(role, []):
                     header.append(f"extern const ggml_hrx_loom_compile_options {symbol};")
@@ -72,16 +72,17 @@ def generate(manifest, output):
         header.append(f"bool ggml_hrx_op_{handler}(ggml_backend_hrx_context *, const ggml_tensor *);")
     cpp.extend(["", "ggml_hrx_op_handler ggml_hrx_lookup_op(ggml_op op) {", "    switch (op) {",
                 *cases, "        default: return {};", "    }", "}"])
-    docs = ["# HRX Loom kernels", "", f"Distinct implementations: {n_entries}. Helper kernels: {n_helpers}.", "",
+    docs = ["<!-- Generated from kernels.json by generate-kernels.py. -->", "", "# HRX Loom kernels", "",
+            f"Distinct implementations: {n_entries}. Helper kernels: {n_helpers}.", "",
             "| GGML ops | Kernels per op | Loom entry points | Helpers |", "| --- | ---: | --- | --- |", *rows]
     # Make compares the primary output timestamp with every input.
     (output / "ggml-hrx-kernels.cpp").write_text("\n".join(cpp) + "\n", encoding="utf-8")
-    for name, lines in [("ggml-hrx-ops.h", header), ("hrx-kernels.md", docs)]:
-        path = output / name
+    for path, lines in [(output / "ggml-hrx-ops.h", header), (inventory, docs)]:
         data = ("\n".join(lines) + "\n").encode("utf-8")
         if not path.exists() or path.read_bytes() != data:
             path.write_bytes(data)
 
 
 if __name__ == "__main__":
-    generate(Path(sys.argv[1]), Path(sys.argv[2]))
+    manifest, output, *inventory = map(Path, sys.argv[1:])
+    generate(manifest, output, inventory[0] if inventory else output / "hrx-kernels.md")
