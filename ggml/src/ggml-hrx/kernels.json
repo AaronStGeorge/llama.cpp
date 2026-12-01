@@ -1,0 +1,90 @@
+[
+  {
+    "ops": {"ADD": "binary", "SUB": "binary", "MUL": "binary", "DIV": "binary"},
+    "modules": [
+      {"source": "elementwise/binary_f32.loom", "kernels": ["ggml_binary_f32", "ggml_binary_f32_rows"]}
+    ]
+  },
+  {
+    "ops": {"SCALE": "scale", "UNARY": "unary"},
+    "modules": [
+      {"source": "elementwise/unary_f32.loom", "kernels": ["ggml_unary_f32", "ggml_unary_f32_rows"]}
+    ]
+  },
+  {
+    "ops": {"GLU": "glu"},
+    "modules": [
+      {"source": "elementwise/swiglu_f32.loom", "kernels": ["ggml_swiglu_f32", "ggml_swiglu_f32_rows"]}
+    ]
+  },
+  {
+    "ops": {"CPY": "cpy", "DUP": "cpy", "CONT": "cpy"},
+    "modules": [
+      {"source": "copy/cpy_f32.loom", "kernels": ["ggml_cpy_f32", "ggml_cpy_f32_stream"]}
+    ]
+  },
+  {
+    "ops": {"CONCAT": "concat"},
+    "modules": [
+      {"source": "copy/concat_f32.loom", "kernels": ["ggml_concat_f32", "ggml_concat_f32_tiled"]}
+    ]
+  },
+  {
+    "ops": {"PAD": "pad"},
+    "modules": [
+      {"source": "copy/pad_f32.loom", "kernels": ["ggml_pad_f32"]}
+    ]
+  },
+  {
+    "ops": {"SET_ROWS": "set_rows"},
+    "modules": [
+      {"source": "rows/set_rows_f32.loom", "kernels": ["ggml_set_rows_f32"]}
+    ]
+  },
+  {
+    "ops": {"GET_ROWS": "get_rows"},
+    "modules": [
+      {"source": "rows/get_rows_q4_k.loom", "kernels": ["ggml_get_rows_q4_k"]},
+      {"source": "rows/get_rows_f32.loom", "kernels": ["ggml_get_rows_f32", "ggml_get_rows_f32_rows", "ggml_get_rows_f32_stream"]}
+    ]
+  },
+  {
+    "ops": {"L2_NORM": "row_norm"},
+    "modules": [
+      {"source": "norm/l2_norm_f32.loom", "kernels": ["ggml_l2_norm_f32"]}
+    ]
+  },
+  {
+    "ops": {"RMS_NORM": "row_norm"},
+    "modules": [
+      {"source": "norm/rms_norm_f32.loom", "kernels": ["ggml_rms_norm_f32"]},
+      {"source": "norm/rms_norm_f32.loom", "kernels": ["ggml_rms_norm_f32_rows", "ggml_rms_norm_f32_wg"],
+       "libraries": ["motifs/reduce.loom"]}
+    ]
+  },
+  {
+    "ops": {"ROPE": "rope"},
+    "modules": [
+      {"source": "rope/rope_f32.loom", "kernels": ["ggml_rope_f32"]}
+    ]
+  },
+  {
+    "ops": {"SOFT_MAX": "soft_max"},
+    "modules": [
+      {"source": "softmax/soft_max_f32.loom", "kernels": ["ggml_soft_max_f32"]}
+    ]
+  },
+  {
+    "ops": {"MUL_MAT": "mul_mat"},
+    "modules": [
+      {"source": "matmul/mul_mat.loom", "kernels": ["ggml_mul_mat_vec", "ggml_mul_mat_vec_xs", "ggml_mul_mat_tiled"],
+       "libraries": ["motifs/common.loom", "motifs/float.loom", "motifs/iq3_s.loom", "motifs/iq4.loom", "motifs/kq.loom",
+                     "motifs/q3_k.loom", "motifs/q4_0.loom", "motifs/q6_k.loom", "motifs/q8_0.loom", "matmul/lib/mm_core.loom", "matmul/lib/mm_vec.loom"]},
+      {"source": "matmul/mul_mat_wmma.loom", "kernels": ["ggml_mul_mat_wmma", "ggml_mul_mat_wmma128", "ggml_mul_mat_wmma256c"],
+       "libraries": ["motifs/common.loom", "motifs/float.loom", "motifs/iq3_s.loom", "motifs/iq4.loom", "motifs/kq.loom",
+                     "motifs/q3_k.loom", "motifs/q4_0.loom", "motifs/q6_k.loom", "motifs/q8_0.loom", "matmul/lib/mm_core.loom", "matmul/lib/mm_vec.loom",
+                     "matmul/lib/mm_wmma.loom", "motifs/wmma.loom"]},
+      {"source": "matmul/x_f16.loom", "helpers": ["ggml_mul_mat_x_f16"]}
+    ]
+  }
+]

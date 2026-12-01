@@ -158,11 +158,7 @@ bool ggml_hrx_op_mul_mat(ggml_backend_hrx_context * ctx, const ggml_tensor * nod
         if (x16 == nullptr) {
             return false;
         }
-        ggml_hrx_kernel_desc cdesc;
-        cdesc.file   = "matmul/x_f16.loom";
-        cdesc.symbol = "ggml_mul_mat_x_f16";
-        cdesc.config.push_back(ggml_hrx_elementwise_wg_config(ctx->device));
-        ggml_hrx_kernel * ckernel = ggml_hrx_get_kernel(ctx->device, cdesc);
+        ggml_hrx_kernel * ckernel = ggml_hrx_get_kernel(ctx->device, ggml_mul_mat_x_f16, { ggml_hrx_elementwise_wg_config(ctx->device) });
         const int64_t     chunks  = k / 8;
         if (!ggml_hrx_dispatch(ctx, ckernel, { rows * chunks },
                 { rows * chunks, chunks, x->ne[1], x->ne[2], xs[1], xs[2], xs[3], x_span }, { x, x16 })) {
@@ -175,36 +171,32 @@ bool ggml_hrx_op_mul_mat(ggml_backend_hrx_context * ctx, const ggml_tensor * nod
         x_s[3] = x->ne[1] * k * x->ne[2];
         x_span = rows * k;
     }
-    ggml_hrx_kernel_desc desc;
     const int64_t wide_min = ctx->device->tune->mul_mat_wmma_wide_min_cols;
     // A tile that leaves compute units without a workgroup is replaced by a narrower tile.
     const int64_t row_tiles = (w->ne[1] + 127) / 128;
     const int64_t n_cu      = ctx->device->n_cu;
     const bool    wide     = wmma && x->ne[1] >= wide_min && row_tiles * ((x->ne[1] + 127) / 128) * n_batch >= n_cu;
-    desc.file   = wmma ? "matmul/mul_mat_wmma.loom" : "matmul/mul_mat.loom";
     const bool c256 = wide && ctx->device->tune->mul_mat_wmma_c256 != 0 && x->ne[1] >= 256 &&
                       row_tiles * ((x->ne[1] + 255) / 256) * n_batch >= n_cu;
-    desc.symbol = c256 ? "ggml_mul_mat_wmma256c" : wide ? "ggml_mul_mat_wmma128" : wmma ? "ggml_mul_mat_wmma" : vec_xs ? "ggml_mul_mat_vec_xs" : vec ? "ggml_mul_mat_vec" : "ggml_mul_mat_tiled";
-    desc.libs   = { "motifs/common.loom", "motifs/float.loom", "motifs/iq3_s.loom", "motifs/iq4.loom", "motifs/kq.loom", "motifs/q3_k.loom",
-                    "motifs/q4_0.loom", "motifs/q6_k.loom", "motifs/q8_0.loom", "matmul/lib/mm_core.loom", "matmul/lib/mm_vec.loom" };
-    if (wmma) {
-        desc.libs.push_back("matmul/lib/mm_wmma.loom");
-        desc.libs.push_back("motifs/wmma.loom");
-    }
-    desc.config = { { "ggml.mul_mat.weight_type", std::to_string(ggml_hrx_mul_mat_weight_type(w->type)) } };
+    const auto & variant = c256   ? ggml_mul_mat_wmma256c :
+                           wide   ? ggml_mul_mat_wmma128 :
+                           wmma   ? ggml_mul_mat_wmma :
+                           vec_xs ? ggml_mul_mat_vec_xs :
+                           vec    ? ggml_mul_mat_vec : ggml_mul_mat_tiled;
+    ggml_hrx_config config = { { "ggml.mul_mat.weight_type", std::to_string(ggml_hrx_mul_mat_weight_type(w->type)) } };
     if (vec_xs || vec) {
-        desc.config.push_back({ "ggml.mul_mat.vec_cols", std::to_string(x->ne[1]) });
+        config.push_back({ "ggml.mul_mat.vec_cols", std::to_string(x->ne[1]) });
     }
     if (vec_xs) {
-        desc.config.push_back({ "ggml.mul_mat.vec_xs_workgroups", std::to_string(mv.xs_wg_per_cu * ctx->device->n_cu) });
-        desc.config.push_back({ "ggml.mul_mat.vec_xs_depth", std::to_string(mv.xs_depth) });
-        desc.config.push_back({ "ggml.mul_mat.vec_k_tail", k_tail ? "1" : "0" });
+        config.push_back({ "ggml.mul_mat.vec_xs_workgroups", std::to_string(mv.xs_wg_per_cu * ctx->device->n_cu) });
+        config.push_back({ "ggml.mul_mat.vec_xs_depth", std::to_string(mv.xs_depth) });
+        config.push_back({ "ggml.mul_mat.vec_k_tail", k_tail ? "1" : "0" });
     } else if (vec) {
-        desc.config.push_back({ "ggml.mul_mat.vec_rows", std::to_string(mv.rows) });
-        desc.config.push_back({ "ggml.mul_mat.vec_read_ahead_cols", std::to_string(mv.read_ahead_cols) });
-        desc.config.push_back({ "ggml.mul_mat.vec_depth", std::to_string(mv.vec_depth) });
+        config.push_back({ "ggml.mul_mat.vec_rows", std::to_string(mv.rows) });
+        config.push_back({ "ggml.mul_mat.vec_read_ahead_cols", std::to_string(mv.read_ahead_cols) });
+        config.push_back({ "ggml.mul_mat.vec_depth", std::to_string(mv.vec_depth) });
     }
-    ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, desc);
+    ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, variant, config);
 
     std::vector<int64_t> workload;
     if (vec_xs) {

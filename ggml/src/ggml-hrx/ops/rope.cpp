@@ -113,15 +113,12 @@ bool ggml_hrx_op_rope(ggml_backend_hrx_context * ctx, const ggml_tensor * node) 
     ggml_hrx_elem_strides(src, ss);
     ggml_hrx_elem_strides(node, ds);
 
-    ggml_hrx_kernel_desc desc;
-    desc.file   = "rope/rope_f32.loom";
-    desc.symbol = "ggml_rope_f32";
-    desc.config = {
+    ggml_hrx_config config = {
         { "ggml.rope.mode",         std::to_string(ggml_hrx_rope_mode_code(mode)) },
         { "ggml.rope.freq_factors", ff != nullptr ? "1" : "0" },
     };
-    desc.config.push_back(ggml_hrx_elementwise_wg_config(ctx->device));
-    ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, desc);
+    config.push_back(ggml_hrx_elementwise_wg_config(ctx->device));
+    ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, ggml_rope_f32, config);
 
     // Without freq factors, the kernel does not read this binding. Bind pos instead.
     const ggml_tensor * ff_buf = ff != nullptr ? ff : pos;

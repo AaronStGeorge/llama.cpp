@@ -104,12 +104,9 @@ static bool ggml_hrx_dispatch_unary_f32(ggml_backend_hrx_context * ctx, const gg
     int64_t s_rs;
     int64_t t_rs;
     if (node->ne[0] % 4 == 0 && ggml_hrx_row_stride(src, &s_rs) && ggml_hrx_row_stride(node, &t_rs)) {
-        ggml_hrx_kernel_desc desc;
-        desc.file   = "elementwise/unary_f32.loom";
-        desc.symbol = "ggml_unary_f32_rows";
-        desc.config = { { "ggml.unary.op", std::to_string(code) } };
-        desc.config.push_back(ggml_hrx_elementwise_wg_config(ctx->device));
-        ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, desc);
+        ggml_hrx_config config = { { "ggml.unary.op", std::to_string(code) } };
+        config.push_back(ggml_hrx_elementwise_wg_config(ctx->device));
+        ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, ggml_unary_f32_rows, config);
 
         return ggml_hrx_dispatch(ctx, kernel, { n },
             {
@@ -124,12 +121,9 @@ static bool ggml_hrx_dispatch_unary_f32(ggml_backend_hrx_context * ctx, const gg
     ggml_hrx_launch_strides(src, ss);
     ggml_hrx_launch_strides(node, ts);
 
-    ggml_hrx_kernel_desc desc;
-    desc.file   = "elementwise/unary_f32.loom";
-    desc.symbol = "ggml_unary_f32";
-    desc.config = { { "ggml.unary.op", std::to_string(code) } };
-    desc.config.push_back(ggml_hrx_elementwise_wg_config(ctx->device));
-    ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, desc);
+    ggml_hrx_config config = { { "ggml.unary.op", std::to_string(code) } };
+    config.push_back(ggml_hrx_elementwise_wg_config(ctx->device));
+    ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, ggml_unary_f32, config);
 
     return ggml_hrx_dispatch(ctx, kernel, { n },
         {
@@ -220,11 +214,7 @@ bool ggml_hrx_op_glu(ggml_backend_hrx_context * ctx, const ggml_tensor * node) {
     int64_t a_rs;
     int64_t b_rs;
     if (node->ne[0] % 4 == 0 && ggml_hrx_row_stride(a, &a_rs) && ggml_hrx_row_stride(b, &b_rs)) {
-        ggml_hrx_kernel_desc desc;
-        desc.file   = "elementwise/swiglu_f32.loom";
-        desc.symbol = "ggml_swiglu_f32_rows";
-        desc.config.push_back(ggml_hrx_elementwise_wg_config(ctx->device));
-        ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, desc);
+        ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, ggml_swiglu_f32_rows, { ggml_hrx_elementwise_wg_config(ctx->device) });
 
         return ggml_hrx_dispatch(ctx, kernel, { n },
             {
@@ -235,11 +225,7 @@ bool ggml_hrx_op_glu(ggml_backend_hrx_context * ctx, const ggml_tensor * node) {
             { a, b, node });
     }
 
-    ggml_hrx_kernel_desc desc;
-    desc.file   = "elementwise/swiglu_f32.loom";
-    desc.symbol = "ggml_swiglu_f32";
-    desc.config.push_back(ggml_hrx_elementwise_wg_config(ctx->device));
-    ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, desc);
+    ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, ggml_swiglu_f32, { ggml_hrx_elementwise_wg_config(ctx->device) });
 
     return ggml_hrx_dispatch(ctx, kernel, { n },
         {

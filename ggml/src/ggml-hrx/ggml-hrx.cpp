@@ -239,49 +239,23 @@ ggml_hrx_kernel::~ggml_hrx_kernel() {
     }
 }
 
-static const ggml_hrx_kernel_source * ggml_hrx_find_source(const char * path) {
-    for (size_t i = 0; i < ggml_hrx_kernel_source_count; ++i) {
-        if (std::strcmp(ggml_hrx_kernel_sources[i].path, path) == 0) {
-            return &ggml_hrx_kernel_sources[i];
-        }
-    }
-    GGML_LOG_ERROR("%s: kernel source %s is not embedded\n", __func__, path);
-    return nullptr;
-}
-
-static std::unique_ptr<ggml_hrx_kernel> ggml_hrx_build_kernel(ggml_hrx_device_context * dev, const ggml_hrx_kernel_desc & desc) {
+static std::unique_ptr<ggml_hrx_kernel> ggml_hrx_build_kernel(ggml_hrx_device_context * dev, ggml_hrx_loom_compile_options options,
+                                                              const ggml_hrx_config & values) {
     if (dev->jit == nullptr && !GGML_HRX_CHECK(ggml_hrx_loom_jit_create(dev->arch->name, dev->arch->loom_target, &dev->jit))) {
         return nullptr;
     }
 
-    const ggml_hrx_kernel_source * source = ggml_hrx_find_source(desc.file);
-    if (source == nullptr) {
-        return nullptr;
-    }
-    std::vector<ggml_hrx_loom_source> deps;
-    for (const char * lib : desc.libs) {
-        const ggml_hrx_kernel_source * dep = ggml_hrx_find_source(lib);
-        if (dep == nullptr) {
-            return nullptr;
-        }
-        deps.push_back({ dep->data, dep->size, dep->path });
-    }
     std::vector<ggml_hrx_loom_config_binding> config;
-    for (const auto & kv : desc.config) {
+    for (const auto & kv : values) {
         config.push_back({ kv.first.c_str(), kv.second.c_str() });
     }
 
-    ggml_hrx_loom_compile_options options;
-    options.source   = { source->data, source->size, source->path };
-    options.deps     = deps.data();
-    options.n_deps   = deps.size();
     options.config   = config.data();
     options.n_config = config.size();
-    options.symbol   = desc.symbol;
 
     ggml_hrx_loom_compile_result compiled;
     if (!GGML_HRX_CHECK(ggml_hrx_loom_compile(dev->jit, &options, &compiled))) {
-        GGML_LOG_ERROR("%s: failed to compile %s from %s\n", __func__, desc.symbol, desc.file);
+        GGML_LOG_ERROR("%s: failed to compile %s from %s\n", __func__, options.symbol, options.source.identifier);
         return nullptr;
     }
 
@@ -289,35 +263,36 @@ static std::unique_ptr<ggml_hrx_kernel> ggml_hrx_build_kernel(ggml_hrx_device_co
     kernel->launch = compiled.launch;
     if (!GGML_HRX_CHECK(hrx_executable_load_data(dev->device, compiled.hsaco.data(), compiled.hsaco.size(), "amdgpu",
                                                  dev->arch->name, &kernel->executable)) ||
-        !GGML_HRX_CHECK(hrx_executable_lookup_export_by_name(kernel->executable, desc.symbol, &kernel->export_ordinal)) ||
+        !GGML_HRX_CHECK(hrx_executable_lookup_export_by_name(kernel->executable, options.symbol, &kernel->export_ordinal)) ||
         !GGML_HRX_CHECK(hrx_executable_export_info(kernel->executable, kernel->export_ordinal, &kernel->export_info))) {
         return nullptr;
     }
 
     const hrx_executable_export_info_t & info = kernel->export_info;
     if (info.parameter_count < info.binding_count) {
-        GGML_LOG_ERROR("%s: %s has an invalid parameter count\n", __func__, desc.symbol);
+        GGML_LOG_ERROR("%s: %s has an invalid parameter count\n", __func__, options.symbol);
         return nullptr;
     }
     kernel->n_scalars = info.parameter_count - info.binding_count;
     if (kernel->n_scalars == 0) {
         if (info.constant_byte_length != 0) {
-            GGML_LOG_ERROR("%s: %s has constants but no scalar parameters\n", __func__, desc.symbol);
+            GGML_LOG_ERROR("%s: %s has constants but no scalar parameters\n", __func__, options.symbol);
             return nullptr;
         }
     } else {
         kernel->scalar_size = info.constant_byte_length / kernel->n_scalars;
         if (info.constant_byte_length % kernel->n_scalars != 0 || (kernel->scalar_size != 4 && kernel->scalar_size != 8)) {
-            GGML_LOG_ERROR("%s: %s has an unsupported scalar ABI\n", __func__, desc.symbol);
+            GGML_LOG_ERROR("%s: %s has an unsupported scalar ABI\n", __func__, options.symbol);
             return nullptr;
         }
     }
     return kernel;
 }
 
-ggml_hrx_kernel * ggml_hrx_get_kernel(ggml_hrx_device_context * dev, const ggml_hrx_kernel_desc & desc) {
-    std::string key = std::string(desc.file) + "|" + desc.symbol;
-    for (const auto & kv : desc.config) {
+ggml_hrx_kernel * ggml_hrx_get_kernel(ggml_hrx_device_context * dev, const ggml_hrx_loom_compile_options & options,
+                                      const ggml_hrx_config & values) {
+    std::string key = std::string(options.source.identifier) + "|" + options.symbol;
+    for (const auto & kv : values) {
         key += "|" + kv.first + "=" + kv.second;
     }
 
@@ -328,7 +303,7 @@ ggml_hrx_kernel * ggml_hrx_get_kernel(ggml_hrx_device_context * dev, const ggml_
     }
     // Cache a failed build as nullptr. This prevents a retry for each node.
     auto & slot = dev->kernels[key];
-    slot = ggml_hrx_build_kernel(dev, desc);
+    slot = ggml_hrx_build_kernel(dev, options, values);
     return slot.get();
 }
 
@@ -595,29 +570,11 @@ static bool ggml_hrx_op_fill(ggml_backend_hrx_context * ctx, const ggml_tensor *
 }
 
 static bool ggml_hrx_compute_node(ggml_backend_hrx_context * ctx, const ggml_tensor * node) {
-    switch (node->op) {
-        case GGML_OP_FILL:     return ggml_hrx_op_fill(ctx, node);
-        case GGML_OP_ADD:
-        case GGML_OP_SUB:
-        case GGML_OP_MUL:
-        case GGML_OP_DIV:      return ggml_hrx_op_binary(ctx, node);
-        case GGML_OP_SCALE:    return ggml_hrx_op_scale(ctx, node);
-        case GGML_OP_UNARY:    return ggml_hrx_op_unary(ctx, node);
-        case GGML_OP_GLU:      return ggml_hrx_op_glu(ctx, node);
-        case GGML_OP_CPY:
-        case GGML_OP_DUP:
-        case GGML_OP_CONT:     return ggml_hrx_op_cpy(ctx, node);
-        case GGML_OP_CONCAT:   return ggml_hrx_op_concat(ctx, node);
-        case GGML_OP_PAD:      return ggml_hrx_op_pad(ctx, node);
-        case GGML_OP_GET_ROWS: return ggml_hrx_op_get_rows(ctx, node);
-        case GGML_OP_SET_ROWS: return ggml_hrx_op_set_rows(ctx, node);
-        case GGML_OP_RMS_NORM: return ggml_hrx_op_rms_norm(ctx, node);
-        case GGML_OP_L2_NORM:  return ggml_hrx_op_l2_norm(ctx, node);
-        case GGML_OP_SOFT_MAX: return ggml_hrx_op_soft_max(ctx, node);
-        case GGML_OP_ROPE:     return ggml_hrx_op_rope(ctx, node);
-        case GGML_OP_MUL_MAT:  return ggml_hrx_op_mul_mat(ctx, node);
-        default:               return false;
+    if (node->op == GGML_OP_FILL) {
+        return ggml_hrx_op_fill(ctx, node);
     }
+    auto handler = ggml_hrx_lookup_op(node->op);
+    return handler.compute && handler.compute(ctx, node);
 }
 
 static enum ggml_status ggml_backend_hrx_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
@@ -742,27 +699,10 @@ static bool ggml_backend_hrx_device_supports_op(ggml_backend_dev_t dev, const gg
         case GGML_OP_PERMUTE:
         case GGML_OP_TRANSPOSE: return true;
         case GGML_OP_FILL:      return ggml_hrx_supports_fill(op);
-        case GGML_OP_ADD:
-        case GGML_OP_SUB:
-        case GGML_OP_MUL:
-        case GGML_OP_DIV:       return ggml_hrx_supports_binary(ctx, op);
-        case GGML_OP_SCALE:     return ggml_hrx_supports_scale(ctx, op);
-        case GGML_OP_UNARY:     return ggml_hrx_supports_unary(ctx, op);
-        case GGML_OP_GLU:       return ggml_hrx_supports_glu(ctx, op);
-        case GGML_OP_CPY:
-        case GGML_OP_DUP:
-        case GGML_OP_CONT:      return ggml_hrx_supports_cpy(ctx, op);
-        case GGML_OP_CONCAT:    return ggml_hrx_supports_concat(ctx, op);
-        case GGML_OP_PAD:       return ggml_hrx_supports_pad(ctx, op);
-        case GGML_OP_GET_ROWS:  return ggml_hrx_supports_get_rows(ctx, op);
-        case GGML_OP_SET_ROWS:  return ggml_hrx_supports_set_rows(ctx, op);
-        case GGML_OP_RMS_NORM:  return ggml_hrx_supports_rms_norm(ctx, op);
-        case GGML_OP_L2_NORM:   return ggml_hrx_supports_l2_norm(ctx, op);
-        case GGML_OP_SOFT_MAX:  return ggml_hrx_supports_soft_max(ctx, op);
-        case GGML_OP_ROPE:      return ggml_hrx_supports_rope(ctx, op);
-        case GGML_OP_MUL_MAT:   return ggml_hrx_supports_mul_mat(ctx, op);
-        default:                return false;
+        default: break;
     }
+    auto handler = ggml_hrx_lookup_op(op->op);
+    return handler.supports && handler.supports(ctx, op);
 }
 
 static bool ggml_backend_hrx_device_supports_buft(ggml_backend_dev_t dev, ggml_backend_buffer_type_t buft) {

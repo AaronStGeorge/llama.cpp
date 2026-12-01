@@ -16,16 +16,6 @@
 #include <utility>
 #include <vector>
 
-// embed-kernels.cmake generates these sources.
-struct ggml_hrx_kernel_source {
-    const char *          path;
-    const unsigned char * data;
-    size_t                size;
-};
-
-extern const ggml_hrx_kernel_source ggml_hrx_kernel_sources[];
-extern const size_t                 ggml_hrx_kernel_source_count;
-
 struct ggml_hrx_kernel {
     hrx_executable_t               executable     = nullptr;
     uint32_t                       export_ordinal = 0;
@@ -37,12 +27,7 @@ struct ggml_hrx_kernel {
     ~ggml_hrx_kernel();
 };
 
-struct ggml_hrx_kernel_desc {
-    const char *                                     file   = nullptr; // Path relative to kernels/.
-    const char *                                     symbol = nullptr;
-    std::vector<const char *>                        libs;
-    std::vector<std::pair<std::string, std::string>> config;
-};
+using ggml_hrx_config = std::vector<std::pair<std::string, std::string>>;
 
 struct ggml_hrx_device_context {
     int         index = 0;
@@ -99,8 +84,16 @@ struct ggml_backend_hrx_context {
 bool ggml_hrx_check(hrx_status_t status, const char * expr, const char * file, int line);
 #define GGML_HRX_CHECK(expr) ggml_hrx_check((expr), #expr, __FILE__, __LINE__)
 
+struct ggml_hrx_op_handler {
+    bool (*supports)(const ggml_hrx_device_context *, const ggml_tensor *);
+    bool (*compute)(ggml_backend_hrx_context *, const ggml_tensor *);
+};
+
+ggml_hrx_op_handler ggml_hrx_lookup_op(ggml_op op);
+
 // Compiles each kernel one time for each device. Returns nullptr on failure.
-ggml_hrx_kernel * ggml_hrx_get_kernel(ggml_hrx_device_context * dev, const ggml_hrx_kernel_desc & desc);
+ggml_hrx_kernel * ggml_hrx_get_kernel(ggml_hrx_device_context * dev, const ggml_hrx_loom_compile_options & kernel,
+                                      const ggml_hrx_config & config);
 
 // workload: the root kernel.def arguments. They set the launch config.
 // scalars: the launch() index arguments, in order. Each value must be >= 0.

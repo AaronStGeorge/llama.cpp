@@ -461,12 +461,9 @@ cmake --build build --config Release
 
 The devices are named `HRX0`, `HRX1`, ... Use `--list-devices` to show them and `--device HRX0` to select one.
 
-This version of the backend targets TinyStories-15M (`stories15M-q4_0.gguf`, the model of the llama.cpp tests). It supports only these ops:
+The HRX build writes a kernel inventory to `build/ggml/src/ggml-hrx/hrx-kernels.md`. It lists each GGML operation with its selectable Loom entry points, their source files, and any helper kernels used during dispatch. HRX also implements `FILL` with a runtime buffer fill.
 
-* `MUL_MAT` with Q4_0 weights and F32 activations
-* `SET_ROWS`, `CPY`, `DUP` and `CONT` (F32 to F32 or F16) and `FILL` (F32 and F16). llama.cpp runs these ops in place on the KV cache and the recurrent state in GPU memory. The CPU cannot run them there.
-
-All other ops and types run on the CPU.
+To register a kernel, edit [kernels.json](../ggml/src/ggml-hrx/kernels.json). Each group maps GGML op names to their handwritten `ggml_hrx_supports_*` and `ggml_hrx_op_*` functions. Its modules declare the Loom source, exported kernels, and libraries passed to the JIT. Use `helpers` for intermediate steps such as activation conversion. The op function selects a declared entry point and supplies its runtime configuration.
 
 ## Vulkan
 

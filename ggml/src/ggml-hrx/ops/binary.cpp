@@ -93,15 +93,12 @@ static bool ggml_hrx_op_binary_rows(ggml_backend_hrx_context * ctx, const ggml_t
     ggml_hrx_binary_rows_form(a, node, &a_rows, &a_rs);
     ggml_hrx_binary_rows_form(b, node, &b_rows, &b_rs);
 
-    ggml_hrx_kernel_desc desc;
-    desc.file   = "elementwise/binary_f32.loom";
-    desc.symbol = "ggml_binary_f32_rows";
-    desc.config = {
+    ggml_hrx_config config = {
         { "ggml.binary.op", std::to_string(ggml_hrx_binary_code(node->op)) },
         { "ggml.binary.b_bcast0", b_bcast0 ? "1" : "0" },
     };
-    desc.config.push_back(ggml_hrx_elementwise_wg_config(ctx->device));
-    ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, desc);
+    config.push_back(ggml_hrx_elementwise_wg_config(ctx->device));
+    ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, ggml_binary_f32_rows, config);
 
     const int64_t n = ggml_nelements(node);
     return ggml_hrx_dispatch(ctx, kernel, { n },
@@ -124,12 +121,9 @@ bool ggml_hrx_op_binary(ggml_backend_hrx_context * ctx, const ggml_tensor * node
     ggml_hrx_elem_strides(a, as);
     ggml_hrx_elem_strides(b, bs);
 
-    ggml_hrx_kernel_desc desc;
-    desc.file   = "elementwise/binary_f32.loom";
-    desc.symbol = "ggml_binary_f32";
-    desc.config = { { "ggml.binary.op", std::to_string(ggml_hrx_binary_code(node->op)) } };
-    desc.config.push_back(ggml_hrx_elementwise_wg_config(ctx->device));
-    ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, desc);
+    ggml_hrx_config config = { { "ggml.binary.op", std::to_string(ggml_hrx_binary_code(node->op)) } };
+    config.push_back(ggml_hrx_elementwise_wg_config(ctx->device));
+    ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, ggml_binary_f32, config);
 
     const int64_t n = ggml_nelements(node);
     return ggml_hrx_dispatch(ctx, kernel, { n },
