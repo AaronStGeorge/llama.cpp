@@ -1,0 +1,24 @@
+[
+  {
+    "ops": {"CPY": "cpy", "DUP": "cpy", "CONT": "cpy"},
+    "modules": [
+      {"source": "copy/cpy_f32.loom", "kernels": ["ggml_cpy_f32", "ggml_cpy_f32_stream"]}
+    ]
+  },
+  {
+    "ops": {"SET_ROWS": "set_rows"},
+    "modules": [
+      {"source": "rows/set_rows_f32.loom", "kernels": ["ggml_set_rows_f32"]}
+    ]
+  },
+  {
+    "ops": {"MUL_MAT": "mul_mat"},
+    "modules": [
+      {"source": "matmul/mul_mat.loom", "kernels": ["ggml_mul_mat_vec_xs", "ggml_mul_mat_tiled"],
+       "libraries": ["motifs/common.loom", "motifs/q4_0.loom", "matmul/lib/mm_core.loom", "matmul/lib/mm_vec.loom"]},
+      {"source": "matmul/mul_mat_wmma.loom", "kernels": ["ggml_mul_mat_wmma"],
+       "libraries": ["motifs/common.loom", "motifs/q4_0.loom", "matmul/lib/mm_core.loom", "matmul/lib/mm_vec.loom",
+                     "matmul/lib/mm_wmma.loom", "motifs/wmma.loom"]}
+    ]
+  }
+]
