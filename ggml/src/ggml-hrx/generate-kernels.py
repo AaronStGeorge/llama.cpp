@@ -33,6 +33,7 @@ def generate(manifest, output, inventory):
     rows = []
     for group in groups:
         entries = []
+        weight_types = set()
         for module in group["modules"]:
             source = module["source"]
             libraries = module.get("libraries", [])
@@ -49,14 +50,28 @@ def generate(manifest, output, inventory):
                 cpp.append(f"static constexpr ggml_hrx_loom_source {deps}[] = {{ {values} }};")
             link = source_link(kernel_dir / source, inventory.parent)
             kernels = module.get("kernels", [])
-            entries.extend(f"[`{symbol}`](<{link}>)" for symbol in kernels)
-            for symbol in kernels + module.get("helpers", []):
+            for kernel in kernels:
+                symbol = kernel["symbol"]
+                entry = f"[`{symbol}`](<{link}>)"
+                if "weight_types" in kernel:
+                    types = kernel["weight_types"]
+                    if not types or "*" in types:
+                        raise ValueError(f"{symbol}: weight_types must list one or more explicit GGML types")
+                    weight_types.update(types)
+                    matches = " || ".join(f"type == GGML_TYPE_{t}" for t in types)
+                    header.append(f"inline constexpr bool {symbol}_supports_weight_type(ggml_type type) {{ return {matches}; }}")
+                    entry += " (" + ", ".join(f"`{t}`" for t in types) + ")"
+                entries.append(entry)
+            for symbol in [kernel["symbol"] for kernel in kernels] + module.get("helpers", []):
                 header.append(f"extern const ggml_hrx_loom_compile_options {symbol};")
                 cpp.append(f'const ggml_hrx_loom_compile_options {symbol} = '
                            f'{{ {sources[source]}, {deps}, {len(libraries)}, nullptr, 0, "{symbol}" }};')
 
         for op, handler in group["ops"].items():
             handlers.add(handler)
+            if weight_types:
+                values = ", ".join(f"GGML_TYPE_{t}" for t in sorted(weight_types))
+                header.append(f"inline constexpr ggml_type ggml_hrx_{op.lower()}_weight_types[] = {{ {values} }};")
             cases.append(f"        case GGML_OP_{op}: return {{ ggml_hrx_supports_{handler}, ggml_hrx_op_{handler} }};")
             rows.append(f"| `GGML_OP_{op}` | {len(entries)} | {', '.join(entries)} |")
 

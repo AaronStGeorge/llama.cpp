@@ -470,7 +470,9 @@ All other ops and types run on the CPU.
 
 The [HRX kernel inventory](backend/hrx-kernels.md) lists each GGML operation with its kernel count and links to the selectable Loom entry points. The HRX build also writes a copy to `build/ggml/src/ggml-hrx/hrx-kernels.md`.
 
-To register a kernel, edit [kernels.json](../ggml/src/ggml-hrx/kernels.json). Each group maps GGML op names to their handwritten `ggml_hrx_supports_*` and `ggml_hrx_op_*` functions. Its modules declare the Loom source, exported kernels, and libraries passed to the JIT. Use `helpers` for a kernel dispatched as an intermediate step. List shared Loom code such as quantization motifs under `libraries`. The op function selects a declared entry point and supplies its runtime configuration.
+To register a kernel, edit [kernels.json](../ggml/src/ggml-hrx/kernels.json). Each group maps GGML op names to their handwritten `ggml_hrx_supports_*` and `ggml_hrx_op_*` functions. Its modules declare the Loom source, exported kernels, and libraries passed to the JIT. Use `helpers` for a kernel dispatched as an intermediate step. List shared Loom code such as quantization motifs under `libraries`.
+
+Each selectable export has one entry in `kernels`, for example `{"symbol": "ggml_mul_mat_vec_xs", "weight_types": ["Q4_0"]}`. List every GGML weight type the export handles in that entry. Omit `weight_types` for operations without a weight operand. The generator uses the list for both the inventory and the C++ weight-type predicates. The handwritten selector combines those predicates with architecture, layout and tuning constraints. For `MUL_MAT`, the build checks that each declared weight type maps to a Loom config code in `ops/mul-mat.cpp`.
 
 After changing registrations, refresh the checked-in inventory from the repository root:
 
