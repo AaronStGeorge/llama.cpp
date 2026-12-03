@@ -58,11 +58,8 @@ bool ggml_hrx_op_cpy(ggml_backend_hrx_context * ctx, const ggml_tensor * node) {
     const bool          stream = dst->type == GGML_TYPE_F32 && n % 4 == 0 && ggml_is_contiguous(src) && ggml_is_contiguous(dst);
     const int64_t       groups = stream ? ggml_hrx_stream_groups(ctx->device, n) : 0;
     if (groups > 0) {
-        ggml_hrx_kernel_desc desc;
-        desc.file   = "copy/cpy_f32.loom";
-        desc.symbol = "ggml_cpy_f32_stream";
-        desc.config.push_back(ggml_hrx_elementwise_wg_config(ctx->device));
-        return ggml_hrx_dispatch(ctx, ggml_hrx_get_kernel(ctx->device, desc), { groups }, { n, groups }, { src, dst });
+        ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, ggml_cpy_f32_stream, { ggml_hrx_elementwise_wg_config(ctx->device) });
+        return ggml_hrx_dispatch(ctx, kernel, { groups }, { n, groups }, { src, dst });
     }
 
     int64_t ss[GGML_MAX_DIMS];
@@ -70,12 +67,9 @@ bool ggml_hrx_op_cpy(ggml_backend_hrx_context * ctx, const ggml_tensor * node) {
     ggml_hrx_launch_strides(src, ss);
     ggml_hrx_launch_strides(dst, ts);
 
-    ggml_hrx_kernel_desc desc;
-    desc.file   = "copy/cpy_f32.loom";
-    desc.symbol = "ggml_cpy_f32";
-    desc.config = { { "ggml.cpy.dst_type", std::to_string(ggml_hrx_cpy_dst_code(dst->type)) } };
-    desc.config.push_back(ggml_hrx_elementwise_wg_config(ctx->device));
-    ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, desc);
+    ggml_hrx_config config = { { "ggml.cpy.dst_type", std::to_string(ggml_hrx_cpy_dst_code(dst->type)) } };
+    config.push_back(ggml_hrx_elementwise_wg_config(ctx->device));
+    ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, ggml_cpy_f32, config);
 
     // src and dst can have different shapes. Both use logical element order.
     return ggml_hrx_dispatch(ctx, kernel, { n },
@@ -117,12 +111,9 @@ bool ggml_hrx_op_set_rows(ggml_backend_hrx_context * ctx, const ggml_tensor * no
     ggml_hrx_elem_strides(ids, is);
     ggml_hrx_elem_strides(node, ds);
 
-    ggml_hrx_kernel_desc desc;
-    desc.file   = "rows/set_rows_f32.loom";
-    desc.symbol = "ggml_set_rows_f32";
-    desc.config = { { "ggml.set_rows.dst_type", std::to_string(ggml_hrx_cpy_dst_code(node->type)) } };
-    desc.config.push_back(ggml_hrx_elementwise_wg_config(ctx->device));
-    ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, desc);
+    ggml_hrx_config config = { { "ggml.set_rows.dst_type", std::to_string(ggml_hrx_cpy_dst_code(node->type)) } };
+    config.push_back(ggml_hrx_elementwise_wg_config(ctx->device));
+    ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, ggml_set_rows_f32, config);
 
     // node is the dst view. Its binding covers only the rows that the kernel can write.
     return ggml_hrx_dispatch(ctx, kernel, { n },
