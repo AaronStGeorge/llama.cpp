@@ -27,9 +27,11 @@ struct ggml_hrx_kernel {
     ~ggml_hrx_kernel();
 };
 
+struct ggml_hrx_kernel_registry;
+
 struct ggml_hrx_kernel_desc {
-    const char *                                     symbol = nullptr;
-    std::vector<std::pair<std::string, std::string>> config;
+    const loomc_link_index_symbol_t &                entry;
+    std::vector<std::pair<std::string, std::string>> config = {};
 };
 
 struct ggml_hrx_device_context {
@@ -60,10 +62,11 @@ struct ggml_hrx_device_context {
 };
 
 struct ggml_backend_hrx_context {
-    ggml_hrx_device_context * device      = nullptr;
-    hrx_stream_t              stream      = nullptr;
-    std::string               name;
-    uint64_t                  upload_wait = 0; // Last buffer_stream timeline value that this stream waits on.
+    ggml_hrx_device_context *        device = nullptr;
+    hrx_stream_t                     stream = nullptr;
+    std::string                      name;
+    const ggml_hrx_kernel_registry & registry;
+    uint64_t                         upload_wait = 0; // Last buffer_stream timeline value that this stream waits on.
 
     // Mapped host memory for get_tensor_async. The stream copies into it. synchronize copies it to the caller memory.
     struct readback_copy {
@@ -76,7 +79,7 @@ struct ggml_backend_hrx_context {
     size_t                     readback_size   = 0;
     size_t                     readback_used   = 0;
     bool                       readback_failed = false;
-    std::vector<readback_copy> readback_copies;
+    std::vector<readback_copy> readback_copies = {};
 };
 
 // Logs a failed status and returns false. It frees the status.

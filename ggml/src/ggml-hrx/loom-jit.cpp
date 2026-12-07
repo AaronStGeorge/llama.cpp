@@ -1,5 +1,5 @@
 #include "loom-jit.h"
-#include "kernels.generated.h"
+#include "kernels.h"
 
 #include "loomc/launch_config.h"
 #include "loomc/loomc.h"
@@ -35,11 +35,10 @@ struct ggml_hrx_loom_jit {
     loomc_target_profile_t *     target_profile     = nullptr;
     loomc_compiler_t *           compiler           = nullptr;
     loomc_pass_program_t *       pass_program       = nullptr;
-    loomc_link_index_t *         index              = nullptr;
     std::string                  targets; // Loom source that defines the kernel targets.
+    ggml_hrx_kernel_registry     registry;
 
     ~ggml_hrx_loom_jit() {
-        loomc_link_index_release(index);
         loomc_pass_program_release(pass_program);
         loomc_compiler_release(compiler);
         loomc_target_profile_release(target_profile);
@@ -214,9 +213,11 @@ static hrx_status_t index_source(loomc_link_index_builder_t * builder, const cha
     return status_from_loom(loomc_link_index_builder_add_source(builder, source.get(), &provider, nullptr), "index Loom source");
 }
 
-static hrx_status_t build_kernel_index(ggml_hrx_loom_jit * jit) {
+} // namespace
+
+hrx_status_t ggml_hrx_kernel_registry::build(loomc_context_t * context, const std::string & targets) {
     loom_link_index_builder builder;
-    hrx_status_t status = status_from_loom(loomc_link_index_builder_allocate(jit->context, nullptr, loomc_allocator_system(), builder.out()),
+    hrx_status_t status = status_from_loom(loomc_link_index_builder_allocate(context, nullptr, loomc_allocator_system(), builder.out()),
                                            "allocate Loom link index");
     if (!hrx_status_is_ok(status)) {
         return status;
@@ -225,19 +226,47 @@ static hrx_status_t build_kernel_index(ggml_hrx_loom_jit * jit) {
     if (!hrx_status_is_ok(status)) {
         return status;
     }
-    status = index_source(builder.get(), "ggml-hrx-targets.loom", LOOMC_SOURCE_FORMAT_TEXT, jit->targets.data(), jit->targets.size());
+    status = index_source(builder.get(), "ggml-hrx-targets.loom", LOOMC_SOURCE_FORMAT_TEXT, targets.data(), targets.size());
     if (!hrx_status_is_ok(status)) {
         return status;
     }
     loom_result result;
-    status = status_from_loom(loomc_link_index_builder_finish(builder.get(), &jit->index, result.out()), "finish Loom link index");
+    loomc_link_index_t * frozen = nullptr;
+    status = status_from_loom(loomc_link_index_builder_finish(builder.get(), &frozen, result.out()), "finish Loom link index");
+    index.reset(frozen);
     if (!hrx_status_is_ok(status)) {
         return status;
     }
-    return status_from_result(result.get(), "Loom source indexing failed");
+    status = status_from_result(result.get(), "Loom source indexing failed");
+    if (!hrx_status_is_ok(status)) {
+        return status;
+    }
+
+    const struct {
+        const char * name;
+        loomc_link_index_symbol_t & entry;
+    } kernels[] = {
+        { "ggml_cpy_f32",        cpy_f32        },
+        { "ggml_cpy_f32_stream", cpy_f32_stream },
+        { "ggml_set_rows_f32",   set_rows_f32   },
+        { "ggml_mul_mat_vec_xs", mul_mat_vec_xs },
+        { "ggml_mul_mat_tiled",  mul_mat_tiled  },
+        { "ggml_mul_mat_wmma",   mul_mat_wmma   },
+    };
+    constexpr auto exported_definition = LOOMC_LINK_SYMBOL_FLAG_EXPORT | LOOMC_LINK_SYMBOL_FLAG_CONCRETE_DEFINITION;
+    for (const auto & kernel : kernels) {
+        if (!loomc_link_index_lookup_global(index.get(), loomc_make_cstring_view(kernel.name), &kernel.entry) ||
+            kernel.entry.kind != LOOMC_LINK_SYMBOL_KIND_FUNCTION_DEFINITION ||
+            (kernel.entry.flags & exported_definition) != exported_definition) {
+            return make_status(HRX_STATUS_FAILED_PRECONDITION, std::string("kernels.loomb is missing kernel export @") + kernel.name);
+        }
+    }
+    return hrx_ok_status();
 }
 
-} // namespace
+const ggml_hrx_kernel_registry & ggml_hrx_loom_registry(const ggml_hrx_loom_jit & jit) {
+    return jit.registry;
+}
 
 hrx_status_t ggml_hrx_loom_jit_create(const char * processor, const char * kernel_target, ggml_hrx_loom_jit ** out_jit) {
     *out_jit = nullptr;
@@ -307,7 +336,7 @@ hrx_status_t ggml_hrx_loom_jit_create(const char * processor, const char * kerne
         return status;
     }
 
-    status = build_kernel_index(jit.get());
+    status = jit->registry.build(jit->context, jit->targets);
     if (!hrx_status_is_ok(status)) {
         return status;
     }
@@ -324,10 +353,7 @@ hrx_status_t ggml_hrx_loom_compile(ggml_hrx_loom_jit * jit, const ggml_hrx_loom_
                                    ggml_hrx_loom_compile_result * out_result) {
     out_result->hsaco.clear();
     out_result->launch = nullptr;
-    if (options->symbol == nullptr) {
-        return make_status(HRX_STATUS_INVALID_ARGUMENT, "Loom compile needs a kernel symbol");
-    }
-    const char * symbol = options->symbol;
+    const loomc_string_view_t symbol = options->entry.name;
 
     loom_workspace workspace;
     hrx_status_t   status = status_from_loom(loomc_workspace_create(nullptr, loomc_allocator_system(), workspace.out()),
@@ -348,22 +374,21 @@ hrx_status_t ggml_hrx_loom_compile(ggml_hrx_loom_jit * jit, const ggml_hrx_loom_
         config[i].value = loomc_make_cstring_view(options->config[i].value);
     }
 
-    const loomc_target_specialization_t specialization = { loomc_make_cstring_view(symbol), jit->target_profile };
+    const loomc_target_specialization_t specialization = { symbol, jit->target_profile };
     loomc_target_specialization_options_t target_options = {};
     target_options.type                 = LOOMC_STRUCTURE_TYPE_TARGET_SPECIALIZATION_OPTIONS;
     target_options.structure_size       = sizeof(target_options);
     target_options.specializations      = &specialization;
     target_options.specialization_count = 1;
 
-    const loomc_string_view_t roots[] = { loomc_make_cstring_view(symbol) };
     loomc_link_options_t link = {};
     link.type                  = LOOMC_STRUCTURE_TYPE_LINK_OPTIONS;
     link.structure_size        = sizeof(link);
     link.next                  = &target_options;
     link.mode                  = LOOMC_LINK_MODE_LINK;
-    link.link_index            = jit->index;
-    link.module_name           = loomc_make_cstring_view(symbol);
-    link.root_symbols          = roots;
+    link.link_index            = jit->registry.index.get();
+    link.module_name           = symbol;
+    link.root_symbols          = &symbol;
     link.root_symbol_count     = 1;
     link.flags                 = LOOMC_LINK_FLAG_STRIP_TEST_SYMBOLS;
     link.config.bindings       = config.empty() ? nullptr : config.data();
@@ -384,7 +409,7 @@ hrx_status_t ggml_hrx_loom_compile(ggml_hrx_loom_jit * jit, const ggml_hrx_loom_
     compile.type           = LOOMC_STRUCTURE_TYPE_COMPILE_OPTIONS;
     compile.structure_size = sizeof(compile);
     compile.next           = &target_options;
-    compile.module_name    = loomc_make_cstring_view(symbol);
+    compile.module_name    = symbol;
     compile.artifact_flags = LOOMC_COMPILE_ARTIFACT_FLAG_LAUNCH_CONFIG;
     compile.config_flags   = LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED;
     status = status_from_loom(loomc_compile_module(jit->compiler, workspace.get(), jit->pass_program, module.get(), &compile,
@@ -411,7 +436,7 @@ hrx_status_t ggml_hrx_loom_compile(ggml_hrx_loom_jit * jit, const ggml_hrx_loom_
     if (!hrx_status_is_ok(status)) {
         return status;
     }
-    status = status_from_loom(loomc_launch_config_program_lookup_function(launch->program, loomc_make_cstring_view(symbol), &launch->function),
+    status = status_from_loom(loomc_launch_config_program_lookup_function(launch->program, symbol, &launch->function),
                               "find Loom launch config function");
     if (!hrx_status_is_ok(status)) {
         return status;
@@ -421,7 +446,7 @@ hrx_status_t ggml_hrx_loom_compile(ggml_hrx_loom_jit * jit, const ggml_hrx_loom_
     emit.type            = LOOMC_STRUCTURE_TYPE_EMIT_OPTIONS;
     emit.structure_size  = sizeof(emit);
     emit.artifact_format = loomc_make_cstring_view(LOOMC_ARTIFACT_FORMAT_AMDGPU_HSACO);
-    emit.identifier      = loomc_make_cstring_view(symbol);
+    emit.identifier      = symbol;
     emit.artifact_flags  = LOOMC_EMIT_ARTIFACT_FLAG_PRIMARY;
     status = status_from_loom(loomc_emit_module(jit->target_environment, workspace.get(), module.get(), &emit,
                                                 loomc_allocator_system(), result.out()),

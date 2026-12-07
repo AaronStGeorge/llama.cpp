@@ -2,6 +2,7 @@
 
 #include "ggml-hrx-common.h"
 #include "ggml-hrx-ops.h"
+#include "kernels.h"
 
 #include <algorithm>
 #include <cinttypes>
@@ -240,23 +241,17 @@ ggml_hrx_kernel::~ggml_hrx_kernel() {
 }
 
 static std::unique_ptr<ggml_hrx_kernel> ggml_hrx_build_kernel(ggml_hrx_device_context * dev, const ggml_hrx_kernel_desc & desc) {
-    if (dev->jit == nullptr && !GGML_HRX_CHECK(ggml_hrx_loom_jit_create(dev->arch->name, dev->arch->loom_target, &dev->jit))) {
-        return nullptr;
-    }
-
     std::vector<ggml_hrx_loom_config_binding> config;
     for (const auto & kv : desc.config) {
         config.push_back({ kv.first.c_str(), kv.second.c_str() });
     }
 
-    ggml_hrx_loom_compile_options options;
-    options.config   = config.data();
-    options.n_config = config.size();
-    options.symbol   = desc.symbol;
+    const ggml_hrx_loom_compile_options options = { desc.entry, config.data(), config.size() };
+    const std::string name(desc.entry.name.data, desc.entry.name.size);
 
     ggml_hrx_loom_compile_result compiled;
     if (!GGML_HRX_CHECK(ggml_hrx_loom_compile(dev->jit, &options, &compiled))) {
-        GGML_LOG_ERROR("%s: failed to compile %s\n", __func__, desc.symbol);
+        GGML_LOG_ERROR("%s: failed to compile %s\n", __func__, name.c_str());
         return nullptr;
     }
 
@@ -264,26 +259,26 @@ static std::unique_ptr<ggml_hrx_kernel> ggml_hrx_build_kernel(ggml_hrx_device_co
     kernel->launch = compiled.launch;
     if (!GGML_HRX_CHECK(hrx_executable_load_data(dev->device, compiled.hsaco.data(), compiled.hsaco.size(), "amdgpu",
                                                  dev->arch->name, &kernel->executable)) ||
-        !GGML_HRX_CHECK(hrx_executable_lookup_export_by_name(kernel->executable, desc.symbol, &kernel->export_ordinal)) ||
+        !GGML_HRX_CHECK(hrx_executable_lookup_export_by_name(kernel->executable, name.c_str(), &kernel->export_ordinal)) ||
         !GGML_HRX_CHECK(hrx_executable_export_info(kernel->executable, kernel->export_ordinal, &kernel->export_info))) {
         return nullptr;
     }
 
     const hrx_executable_export_info_t & info = kernel->export_info;
     if (info.parameter_count < info.binding_count) {
-        GGML_LOG_ERROR("%s: %s has an invalid parameter count\n", __func__, desc.symbol);
+        GGML_LOG_ERROR("%s: %s has an invalid parameter count\n", __func__, name.c_str());
         return nullptr;
     }
     kernel->n_scalars = info.parameter_count - info.binding_count;
     if (kernel->n_scalars == 0) {
         if (info.constant_byte_length != 0) {
-            GGML_LOG_ERROR("%s: %s has constants but no scalar parameters\n", __func__, desc.symbol);
+            GGML_LOG_ERROR("%s: %s has constants but no scalar parameters\n", __func__, name.c_str());
             return nullptr;
         }
     } else {
         kernel->scalar_size = info.constant_byte_length / kernel->n_scalars;
         if (info.constant_byte_length % kernel->n_scalars != 0 || (kernel->scalar_size != 4 && kernel->scalar_size != 8)) {
-            GGML_LOG_ERROR("%s: %s has an unsupported scalar ABI\n", __func__, desc.symbol);
+            GGML_LOG_ERROR("%s: %s has an unsupported scalar ABI\n", __func__, name.c_str());
             return nullptr;
         }
     }
@@ -291,7 +286,7 @@ static std::unique_ptr<ggml_hrx_kernel> ggml_hrx_build_kernel(ggml_hrx_device_co
 }
 
 ggml_hrx_kernel * ggml_hrx_get_kernel(ggml_hrx_device_context * dev, const ggml_hrx_kernel_desc & desc) {
-    std::string key = desc.symbol;
+    std::string key(desc.entry.name.data, desc.entry.name.size);
     for (const auto & kv : desc.config) {
         key += "|" + kv.first + "=" + kv.second;
     }
@@ -654,14 +649,18 @@ static ggml_backend_t ggml_backend_hrx_device_init_backend(ggml_backend_dev_t de
     GGML_UNUSED(params);
     ggml_hrx_device_context * dev_ctx = ggml_hrx_dev_ctx(dev);
 
+    {
+        std::lock_guard<std::mutex> lock(dev_ctx->kernel_mutex);
+        if (!dev_ctx->jit && !GGML_HRX_CHECK(ggml_hrx_loom_jit_create(dev_ctx->arch->name, dev_ctx->arch->loom_target, &dev_ctx->jit))) {
+            return nullptr;
+        }
+    }
+
     hrx_stream_t stream = nullptr;
     if (!GGML_HRX_CHECK(hrx_stream_create(dev_ctx->stream_queue, 0, &stream))) {
         return nullptr;
     }
-    auto * ctx   = new ggml_backend_hrx_context;
-    ctx->device  = dev_ctx;
-    ctx->stream  = stream;
-    ctx->name    = dev_ctx->name;
+    auto * ctx = new ggml_backend_hrx_context{ dev_ctx, stream, dev_ctx->name, ggml_hrx_loom_registry(*dev_ctx->jit) };
     return new ggml_backend{ ggml_backend_hrx_guid(), ggml_backend_hrx_interface, dev, ctx };
 }
 

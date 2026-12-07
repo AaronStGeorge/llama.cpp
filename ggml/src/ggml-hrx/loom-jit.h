@@ -10,6 +10,7 @@
 
 struct ggml_hrx_loom_jit;
 struct ggml_hrx_loom_launch_program;
+struct loomc_link_index_symbol_t;
 
 struct ggml_hrx_loom_config_binding {
     const char * key   = nullptr;
@@ -17,9 +18,9 @@ struct ggml_hrx_loom_config_binding {
 };
 
 struct ggml_hrx_loom_compile_options {
+    const loomc_link_index_symbol_t &    entry;
     const ggml_hrx_loom_config_binding * config   = nullptr;
     size_t                               n_config = 0;
-    const char *                         symbol   = nullptr;
 };
 
 struct ggml_hrx_loom_launch_config {
