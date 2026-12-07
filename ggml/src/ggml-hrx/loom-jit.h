@@ -11,21 +11,12 @@
 struct ggml_hrx_loom_jit;
 struct ggml_hrx_loom_launch_program;
 
-struct ggml_hrx_loom_source {
-    const void * data       = nullptr;
-    size_t       size       = 0;
-    const char * identifier = nullptr;
-};
-
 struct ggml_hrx_loom_config_binding {
     const char * key   = nullptr;
     const char * value = nullptr;
 };
 
 struct ggml_hrx_loom_compile_options {
-    ggml_hrx_loom_source                 source;
-    const ggml_hrx_loom_source *         deps     = nullptr;
-    size_t                               n_deps   = 0;
     const ggml_hrx_loom_config_binding * config   = nullptr;
     size_t                               n_config = 0;
     const char *                         symbol   = nullptr;
