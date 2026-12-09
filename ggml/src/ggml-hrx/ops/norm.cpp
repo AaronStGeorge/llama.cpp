@@ -8,7 +8,7 @@
 
 static bool ggml_hrx_supports_row_norm(const ggml_tensor * op, bool elem_strided) {
     const ggml_tensor * src = op->src[0];
-    if (src->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32) {
+    if (op->type != GGML_TYPE_F32) {
         return false;
     }
     int64_t ss[GGML_MAX_DIMS];

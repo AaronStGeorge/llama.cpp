@@ -62,7 +62,7 @@ static bool ggml_hrx_row_stride(const ggml_tensor * t, int64_t * rs) {
 
 static bool ggml_hrx_supports_unary_f32(const ggml_tensor * op) {
     const ggml_tensor * src = op->src[0];
-    if (src == nullptr || src->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32 || !ggml_are_same_shape(src, op)) {
+    if (op->type != GGML_TYPE_F32 || !ggml_are_same_shape(src, op)) {
         return false;
     }
     int64_t s[GGML_MAX_DIMS];
@@ -153,10 +153,10 @@ bool ggml_hrx_supports_glu(const ggml_hrx_device_context * dev, const ggml_tenso
     GGML_UNUSED(dev);
     const ggml_tensor * a = op->src[0];
     const ggml_tensor * b = op->src[1];
-    if (ggml_get_glu_op(op) != GGML_GLU_OP_SWIGLU || a == nullptr) {
+    if (ggml_get_glu_op(op) != GGML_GLU_OP_SWIGLU) {
         return false;
     }
-    if (op->type != GGML_TYPE_F32 || a->type != GGML_TYPE_F32 || (b != nullptr && b->type != GGML_TYPE_F32)) {
+    if (op->type != GGML_TYPE_F32 || (b != nullptr && b->type != GGML_TYPE_F32)) {
         return false;
     }
     if (!ggml_is_contiguous(op)) {

@@ -8,7 +8,7 @@ bool ggml_hrx_supports_soft_max(const ggml_hrx_device_context * dev, const ggml_
     GGML_UNUSED(dev);
     const ggml_tensor * src  = op->src[0];
     const ggml_tensor * mask = op->src[1];
-    if (src->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32) {
+    if (op->type != GGML_TYPE_F32) {
         return false;
     }
     // Sinks and ALiBi (max_bias > 0) are not supported.

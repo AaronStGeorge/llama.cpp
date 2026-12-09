@@ -20,10 +20,7 @@ bool ggml_hrx_supports_get_rows(const ggml_hrx_device_context * dev, const ggml_
     GGML_UNUSED(dev);
     const ggml_tensor * src = op->src[0];
     const ggml_tensor * ids = op->src[1];
-    if (ids->type != GGML_TYPE_I32 || op->type != GGML_TYPE_F32) {
-        return false;
-    }
-    if (!ggml_is_contiguous(op)) {
+    if (op->type != GGML_TYPE_F32 || !ggml_is_contiguous(op)) {
         return false;
     }
     int64_t s[GGML_MAX_DIMS];
@@ -37,12 +34,7 @@ bool ggml_hrx_supports_get_rows(const ggml_hrx_device_context * dev, const ggml_
     }
 }
 
-bool ggml_hrx_op_get_rows(ggml_backend_hrx_context * ctx,
-                          const ggml_tensor *        node,
-                          const char *               q4_k_kernel,
-                          const char *               stream_kernel,
-                          const char *               rows_kernel,
-                          const char *               f32_kernel) {
+bool ggml_hrx_op_get_rows_q4_k(ggml_backend_hrx_context * ctx, const ggml_tensor * node, const char * q4_k_kernel) {
     const ggml_tensor * src = node->src[0];
     const ggml_tensor * ids = node->src[1];
 
@@ -54,23 +46,37 @@ bool ggml_hrx_op_get_rows(ggml_backend_hrx_context * ctx,
     int64_t is[GGML_MAX_DIMS];
     ggml_hrx_launch_strides(ids, is);
 
-    if (src->type == GGML_TYPE_Q4_K) {
-        ggml_hrx_kernel_desc desc;
-        desc.symbol = q4_k_kernel;
-        desc.config.push_back(ggml_hrx_elementwise_wg_config(ctx->device));
-        ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, desc);
+    ggml_hrx_kernel_desc desc;
+    desc.symbol = q4_k_kernel;
+    desc.config.push_back(ggml_hrx_elementwise_wg_config(ctx->device));
+    ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, desc);
 
-        // This kernel takes src strides in bytes.
-        return ggml_hrx_dispatch(ctx, kernel, { n },
-            {
-                n, node->ne[0], node->ne[1], node->ne[2],
-                src->ne[1], src->ne[1] > 1 ? (int64_t) src->nb[1] : 0, src->ne[2] > 1 ? (int64_t) src->nb[2] : 0, src->ne[3] > 1 ? (int64_t) src->nb[3] : 0, (int64_t) ggml_nbytes(src),
-                is[0], is[1], is[2], ggml_hrx_span(ids),
-            },
-            { src, ids, node });
+    // This kernel takes src strides in bytes.
+    return ggml_hrx_dispatch(ctx, kernel, { n },
+        {
+            n, node->ne[0], node->ne[1], node->ne[2],
+            src->ne[1], src->ne[1] > 1 ? (int64_t) src->nb[1] : 0, src->ne[2] > 1 ? (int64_t) src->nb[2] : 0, src->ne[3] > 1 ? (int64_t) src->nb[3] : 0, (int64_t) ggml_nbytes(src),
+            is[0], is[1], is[2], ggml_hrx_span(ids),
+        },
+        { src, ids, node });
+}
+
+bool ggml_hrx_op_get_rows_f32(ggml_backend_hrx_context * ctx,
+                              const ggml_tensor *        node,
+                              const char *               stream_kernel,
+                              const char *               rows_kernel,
+                              const char *               f32_kernel) {
+    const ggml_tensor * src = node->src[0];
+    const ggml_tensor * ids = node->src[1];
+
+    const int64_t n = ggml_nelements(node);
+    if (n == 0) {
+        return true;
     }
 
+    int64_t is[GGML_MAX_DIMS];
     int64_t ss[GGML_MAX_DIMS];
+    ggml_hrx_launch_strides(ids, is);
     ggml_hrx_launch_strides(src, ss);
 
     // The rows kernels need all indices below 2^31 - 8.
