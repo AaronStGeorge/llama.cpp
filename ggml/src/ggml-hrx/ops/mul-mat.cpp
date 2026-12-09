@@ -36,7 +36,7 @@ static bool ggml_hrx_mul_mat_weight_strides(const ggml_tensor * w, int64_t s[GGM
 bool ggml_hrx_supports_mul_mat(const ggml_hrx_device_context * dev, const ggml_tensor * op) {
     const ggml_tensor * w = op->src[0];
     const ggml_tensor * x = op->src[1];
-    if (ggml_hrx_mul_mat_weight_type(w->type) < 0 || x->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32) {
+    if (op->type != GGML_TYPE_F32) {
         return false;
     }
     // graph_compute skips an empty dst (for example no output rows).

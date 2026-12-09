@@ -3,9 +3,10 @@
 #include "ggml-hrx-ops.h"
 #include "kernels.generated.h"
 
+#include <algorithm>
 #include <cstring>
 #include <functional>
-#include <initializer_list>
+#include <utility>
 #include <vector>
 
 // kernels.generated.h contains a string constant for each kernel.def in the listed
@@ -20,30 +21,51 @@ namespace ggml_hrx_kernels {
 
 using supports_fn = bool(const ggml_hrx_device_context *, const ggml_tensor *);
 
+// The registry indexes ops separately. Input types constrain consecutive sources starting at src[0].
+struct op_matcher {
+    std::vector<ggml_op> ops;
+    std::vector<ggml_type> input_types;
+
+    bool matches_inputs(const ggml_tensor * node) const {
+        for (size_t i = 0; i < input_types.size(); ++i) {
+            if (!node->src[i] || node->src[i]->type != input_types[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool overlaps_inputs(const op_matcher & other) const {
+        const size_t count = std::min(input_types.size(), other.input_types.size());
+        return std::equal(input_types.begin(), input_types.begin() + count, other.input_types.begin());
+    }
+};
+
 struct registry_entry {
+    op_matcher matcher;
     supports_fn * supports;
     std::function<bool(ggml_backend_hrx_context *, const ggml_tensor *)> compute;
     std::vector<const char *> kernels;
 };
 
 // Opcodes with the same handlers and kernels share one entry. The scheduler queries the support predicate,
-// and graph execution calls its compute handler using the same opcode lookup.
+// and graph execution calls its compute handler using the same opcode and input-type lookup.
 class registry {
 public:
     registry() {
-        register_op({ GGML_OP_DUP, GGML_OP_CPY, GGML_OP_CONT },
+        register_op({ { GGML_OP_DUP, GGML_OP_CPY, GGML_OP_CONT }, { GGML_TYPE_F32 } },
                     /* compute  */ ggml_hrx_op_cpy,
                     /* supports */ ggml_hrx_supports_cpy,
                     /* kernels  */
                     // copy/cpy_f32.loom
                     ggml_hrx_symbol_cpy_f32, ggml_hrx_symbol_cpy_f32_stream);
-        register_op({ GGML_OP_SET_ROWS },
+        register_op({ { GGML_OP_SET_ROWS }, { GGML_TYPE_F32, GGML_TYPE_I64 } },
                     /* compute  */ ggml_hrx_op_set_rows,
                     /* supports */ ggml_hrx_supports_set_rows,
                     /* kernels  */
                     // rows/set_rows_f32.loom
                     ggml_hrx_symbol_set_rows_f32);
-        register_op({ GGML_OP_MUL_MAT },
+        register_op({ { GGML_OP_MUL_MAT }, { GGML_TYPE_Q4_0, GGML_TYPE_F32 } },
                     /* compute  */ ggml_hrx_op_mul_mat,
                     /* supports */ ggml_hrx_supports_mul_mat,
                     /* kernels  */
@@ -54,40 +76,55 @@ public:
     }
 
     bool supports(const ggml_hrx_device_context * dev, const ggml_tensor * node) const {
-        const auto & op = (*this)[node->op];
-        return op.supports && op.supports(dev, node);
+        const auto * entry = find(node);
+        return entry && entry->supports(dev, node);
     }
 
     bool compute(ggml_backend_hrx_context * ctx, const ggml_tensor * node) const {
-        const auto & op = (*this)[node->op];
-        return op.compute && op.compute(ctx, node);
+        const auto * entry = find(node);
+        return entry && entry->compute(ctx, node);
     }
 
-    const registry_entry & operator[](ggml_op op) const { return entries[entry_index[op]]; }
+    const std::vector<registry_entry> & registrations() const { return entries; }
 
 private:
+    const registry_entry * find(const ggml_tensor * node) const {
+        for (size_t index : entries_by_op[node->op]) {
+            if (entries[index].matcher.matches_inputs(node)) {
+                return &entries[index];
+            }
+        }
+        return nullptr;
+    }
+
     // List symbols in compute parameter order. The docs generator reads this same list
     // to show which kernels each handler can select.
     template<class... Args, class... Kernels>
-    void register_op(std::initializer_list<ggml_op> ops, bool (*compute)(ggml_backend_hrx_context *, const ggml_tensor *, Args...),
+    void register_op(op_matcher matcher, bool (*compute)(ggml_backend_hrx_context *, const ggml_tensor *, Args...),
                      supports_fn * supports, Kernels... kernels) {
         static_assert(sizeof...(Args) == sizeof...(Kernels), "HRX compute kernel count differs from registration");
+        GGML_ASSERT(matcher.input_types.size() <= GGML_MAX_SRC);
         const size_t index = entries.size();
         entries.push_back(registry_entry{
+            /* .matcher  = */ std::move(matcher),
             /* .supports = */ supports,
             /* .compute  = */ [=](ggml_backend_hrx_context * ctx, const ggml_tensor * node) {
                 return compute(ctx, node, kernels...);
             },
             /* .kernels  = */ { kernels... },
         });
-        for (ggml_op op : ops) {
-            entry_index[op] = index;
+        const auto & registered = entries.back().matcher;
+        for (ggml_op op : registered.ops) {
+            auto & candidates = entries_by_op[op];
+            for (size_t other : candidates) {
+                GGML_ASSERT(!registered.overlaps_inputs(entries[other].matcher));
+            }
+            candidates.push_back(index);
         }
     }
 
-    // Unregistered opcodes index the empty entry at zero.
-    std::vector<registry_entry> entries = { registry_entry{} };
-    size_t entry_index[GGML_OP_COUNT] = {};
+    std::vector<registry_entry> entries;
+    std::vector<size_t> entries_by_op[GGML_OP_COUNT];
 };
 
 inline const registry & kernels() {
