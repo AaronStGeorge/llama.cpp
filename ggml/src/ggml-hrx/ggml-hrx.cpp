@@ -557,15 +557,10 @@ static bool ggml_hrx_op_fill(ggml_backend_hrx_context * ctx, const ggml_tensor *
 }
 
 static bool ggml_hrx_compute_node(ggml_backend_hrx_context * ctx, const ggml_tensor * node) {
-    switch (node->op) {
-        case GGML_OP_FILL:     return ggml_hrx_op_fill(ctx, node);
-        case GGML_OP_CPY:
-        case GGML_OP_DUP:
-        case GGML_OP_CONT:     return ggml_hrx_op_cpy(ctx, node);
-        case GGML_OP_SET_ROWS: return ggml_hrx_op_set_rows(ctx, node);
-        case GGML_OP_MUL_MAT:  return ggml_hrx_op_mul_mat(ctx, node);
-        default:               return false;
+    if (node->op == GGML_OP_FILL) {
+        return ggml_hrx_op_fill(ctx, node);
     }
+    return ggml_hrx_kernels::kernels().compute(ctx, node);
 }
 
 static enum ggml_status ggml_backend_hrx_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
@@ -690,12 +685,7 @@ static bool ggml_backend_hrx_device_supports_op(ggml_backend_dev_t dev, const gg
         case GGML_OP_PERMUTE:
         case GGML_OP_TRANSPOSE: return true;
         case GGML_OP_FILL:      return ggml_hrx_supports_fill(op);
-        case GGML_OP_CPY:
-        case GGML_OP_DUP:
-        case GGML_OP_CONT:      return ggml_hrx_supports_cpy(ctx, op);
-        case GGML_OP_SET_ROWS:  return ggml_hrx_supports_set_rows(ctx, op);
-        case GGML_OP_MUL_MAT:   return ggml_hrx_supports_mul_mat(ctx, op);
-        default:                return false;
+        default:                return ggml_hrx_kernels::kernels().supports(ctx, op);
     }
 }
 
