@@ -37,6 +37,9 @@
 # with OPENVINO support
 # GG_BUILD_OPENVINO=1 GG_BUILD_LOW_PERF=1 GGML_OPENVINO_DEVICE=CPU bash ./ci/run.sh ./tmp/results ./tmp/mnt
 #
+# Build without tests: GG_BUILD_ONLY=1 (portable binaries)
+# Test an extracted CI package without compiling: GG_TEST_ONLY=1
+#
 # with HRX support
 # GG_BUILD_HRX=1 HRX_SDK_PATH=/path/to/hrx-sdk bash ./ci/run.sh ./tmp/results ./tmp/mnt
 #
@@ -60,6 +63,15 @@ SRC=`pwd`
 
 CMAKE_EXTRA="-DLLAMA_FATAL_WARNINGS=${LLAMA_FATAL_WARNINGS:-ON} -DLLAMA_OPENSSL=OFF -DGGML_SCHED_NO_REALLOC=ON"
 CTEST_EXTRA=""
+
+if [ -n "${GG_BUILD_ONLY}" ]; then
+    CMAKE_EXTRA="${CMAKE_EXTRA} -DGGML_NATIVE=OFF -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_INSTALL_RPATH=\$ORIGIN;\$ORIGIN/../../hrx-runtime/lib"
+fi
+
+if [ -n "${GG_BUILD_ONLY}" ] && [ -n "${GG_TEST_ONLY}" ]; then
+    echo "GG_BUILD_ONLY and GG_TEST_ONLY are mutually exclusive" >&2
+    exit 1
+fi
 
 # Default to use make unless specified for compatibility
 CMAKE_GENERATOR="Unix Makefiles"
@@ -243,6 +255,27 @@ function gg_run {
     ret=$((ret | cur))
 }
 
+# The package contains the same build directories used by the local CI path.
+function gg_prepare_build {
+    local config=$1
+    local suffix
+    suffix=$(echo "$config" | tr '[:upper:]' '[:lower:]')
+    local build_dir="${SRC}/build-ci-$suffix"
+
+    if [ -n "${GG_TEST_ONLY}" ]; then
+        test -x "$build_dir/bin/test-backend-ops"
+        cd "$build_dir"
+        return
+    fi
+
+    rm -rf "$build_dir"
+    mkdir -p "$build_dir"
+    cd "$build_dir"
+    gg_check_build_requirements
+    (cmake -G "${CMAKE_GENERATOR}" -DCMAKE_BUILD_TYPE="$config" ${CMAKE_EXTRA} ..) 2>&1 | tee -a "$OUT/${ci:-build}-cmake.log"
+    (time cmake --build . --config "$config" -j"${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}") 2>&1 | tee -a "$OUT/${ci:-build}-make.log"
+}
+
 ## ci
 
 # ctest_debug
@@ -250,15 +283,8 @@ function gg_run {
 function gg_run_ctest_debug {
     cd ${SRC}
 
-    rm -rf build-ci-debug && mkdir build-ci-debug && cd build-ci-debug
-
     set -e
-
-    # Check required binaries are installed
-    gg_check_build_requirements
-
-    (cmake -G "${CMAKE_GENERATOR}" -DCMAKE_BUILD_TYPE=Debug ${CMAKE_EXTRA} .. ) 2>&1 | tee -a $OUT/${ci}-cmake.log
-    (time cmake --build . --config Debug -j$(nproc)) 2>&1 | tee -a $OUT/${ci}-make.log
+    gg_prepare_build Debug
 
     (time ctest -C Debug --output-on-failure -L main -E "test-opt|test-llama-archs" ${CTEST_EXTRA}) 2>&1 | tee -a $OUT/${ci}-ctest.log
 
@@ -270,15 +296,8 @@ function gg_run_ctest_debug {
 function gg_run_ctest_release {
     cd ${SRC}
 
-    rm -rf build-ci-release && mkdir build-ci-release && cd build-ci-release
-
     set -e
-
-    # Check required binaries are installed
-    gg_check_build_requirements
-
-    (cmake -G "${CMAKE_GENERATOR}" -DCMAKE_BUILD_TYPE=Release ${CMAKE_EXTRA} .. ) 2>&1 | tee -a $OUT/${ci}-cmake.log
-    (time cmake --build . --config Release -j$(nproc)) 2>&1 | tee -a $OUT/${ci}-make.log
+    gg_prepare_build Release
 
     if [ -z ${GG_BUILD_LOW_PERF} ]; then
         (time ctest -C Release --output-on-failure -L main ${CTEST_EXTRA}) 2>&1 | tee -a $OUT/${ci}-ctest.log
@@ -391,12 +410,8 @@ function gg_run_qwen3_0_6b {
     path_local="$OUT/scratch/qwen3-0.6B"
     path_wiki="$OUT/scratch/wikitext/wikitext-2-raw"
 
-    rm -rf build-ci-release && mkdir build-ci-release && cd build-ci-release
-
     set -e
-
-    (cmake -G "${CMAKE_GENERATOR}" -DCMAKE_BUILD_TYPE=Release ${CMAKE_EXTRA} .. ) 2>&1 | tee -a $OUT/${ci}-cmake.log
-    (time cmake --build . --config Release -j$(nproc)) 2>&1 | tee -a $OUT/${ci}-make.log
+    gg_prepare_build Release
 
     python3 ../convert_hf_to_gguf.py ${path_models} --outfile ${path_local}/ggml-model-f16.gguf  --outtype f16
     python3 ../convert_hf_to_gguf.py ${path_models} --outfile ${path_local}/ggml-model-bf16.gguf --outtype bf16
@@ -494,12 +509,8 @@ function gg_run_embd_bge_small {
     path_local="$OUT/scratch/bge-small"
     rm -rf $path_local && mkdir -p $path_local
 
-    rm -rf build-ci-release && mkdir build-ci-release && cd build-ci-release
-
     set -e
-
-    (cmake -G "${CMAKE_GENERATOR}" -DCMAKE_BUILD_TYPE=Release ${CMAKE_EXTRA} .. ) 2>&1 | tee -a $OUT/${ci}-cmake.log
-    (time cmake --build . --config Release -j$(nproc)) 2>&1 | tee -a $OUT/${ci}-make.log
+    gg_prepare_build Release
 
     python3 ../convert_hf_to_gguf.py ${path_models} --outfile ${path_local}/ggml-model-f16.gguf
 
@@ -534,12 +545,8 @@ function gg_run_rerank_tiny {
     path_local="$OUT/scratch/rerank-tiny"
     rm -rf $path_local && mkdir -p $path_local
 
-    rm -rf build-ci-release && mkdir build-ci-release && cd build-ci-release
-
     set -e
-
-    (cmake -G "${CMAKE_GENERATOR}" -DCMAKE_BUILD_TYPE=Release ${CMAKE_EXTRA} .. ) 2>&1 | tee -a $OUT/${ci}-cmake.log
-    (time cmake --build . --config Release -j$(nproc)) 2>&1 | tee -a $OUT/${ci}-make.log
+    gg_prepare_build Release
 
     python3 ../convert_hf_to_gguf.py ${path_models} --outfile ${path_local}/ggml-model-f16.gguf
 
@@ -669,6 +676,13 @@ function gg_run_test_backend_ops {
 }
 
 ## main
+
+if [ -n "${GG_BUILD_ONLY}" ]; then
+    set -eo pipefail
+    gg_prepare_build Debug
+    gg_prepare_build Release
+    exit 0
+fi
 
 export LLAMA_ARG_LOG_PREFIX=1
 export LLAMA_ARG_LOG_TIMESTAMPS=1

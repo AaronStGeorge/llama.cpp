@@ -1,13 +1,20 @@
 name: CI (self-hosted HRX backend)
 
 on:
-  workflow_dispatch: # allows manual triggering
+  workflow_dispatch:
+    inputs:
+      run_gpu_tests:
+        description: Run the self-hosted GPU tests after packaging
+        type: boolean
+        default: true
   push:
     branches:
       - master
     paths: [
       '.github/workflows/ci-self-hosted-hrx.yml',
       'ci/run.sh',
+      'ci/hrx_package.py',
+      'ci/test_hrx_package.py',
       '**/CMakeLists.txt',
       '**/.cmake',
       '**/*.h',
@@ -22,6 +29,8 @@ on:
     paths: [
       '.github/workflows/ci-self-hosted-hrx.yml',
       'ci/run.sh',
+      'ci/hrx_package.py',
+      'ci/test_hrx_package.py',
       '**/CMakeLists.txt',
       '**/.cmake',
       'ggml/src/*',
@@ -29,7 +38,6 @@ on:
       'ggml/src/ggml-hrx/**'
     ]
 
-cache-mode: none
 permissions:
   contents: read
 
@@ -47,70 +55,102 @@ env:
   LLAMA_ARG_LOG_TIMESTAMPS: 1
 
 jobs:
+  package:
+    name: Package HRX (Linux x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      HRX_SDK_PATH: ${{ github.workspace }}/hrx-sdk
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Clone
+        uses: actions/checkout@v6
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build ccache git-lfs python3-venv
+          git lfs install --local
+
+      - name: Test package transport
+        run: python3 -m unittest discover -s ci -p test_hrx_package.py -v
+
+      - name: Cache HRX SDK
+        id: sdk-cache
+        uses: actions/cache@v5
+        with:
+          path: hrx-sdk
+          key: hrx-sdk-v0.2.0-ubuntu-24.04-x64-v1
+
+      - name: Build HRX SDK
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        run: |
+          curl --fail --location --retry 3 https://github.com/ROCm/hrx-system/archive/refs/tags/v0.2.0.tar.gz --output "$RUNNER_TEMP/hrx-system.tar.gz"
+          tar xzf "$RUNNER_TEMP/hrx-system.tar.gz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/hrx-system-0.2.0"
+          python3 dev.py cmake setup
+          source .venv/bin/activate
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_SHARED_LIBS=OFF -DIREE_ENABLE_WERROR_FLAG=OFF \
+                -DLIBHRX_BUILD=ON -DLIBHRX_BUILD_HIP_BINDING=OFF -DLIBHRX_BUILD_PASSTHROUGH=OFF -DLIBHRX_BUILD_CTS=OFF
+          cmake --build build --target hrx hrx-info loomc_shared loom-link
+          cmake --install build --prefix "$HRX_SDK_PATH" --component HrxPublicDist
+          cmake --install build --prefix "$HRX_SDK_PATH" --component IREETool-loom-link
+
+      - name: Build Debug and Release without a GPU
+        run: GG_BUILD_HRX=1 GG_BUILD_ONLY=1 GG_BUILD_NINJA=1 bash ./ci/run.sh "$RUNNER_TEMP/build-results" "$RUNNER_TEMP/build-mnt"
+
+      - name: Package binaries and runtime
+        run: python3 ci/hrx_package.py pack --sdk "$HRX_SDK_PATH" --archive "$RUNNER_TEMP/hrx-ci.tar.gz"
+
+      - name: Check package in a separate checkout
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/hrx-package-check" HEAD
+          python3 ci/hrx_package.py unpack --source "$RUNNER_TEMP/hrx-package-check" --archive "$RUNNER_TEMP/hrx-ci.tar.gz"
+          python3 ci/hrx_package.py verify --source "$RUNNER_TEMP/hrx-package-check"
+
+      - name: Upload HRX package
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: hrx-linux-x64-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/hrx-ci.tar.gz
+            ${{ runner.temp }}/hrx-ci.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
   gpu-hrx:
+    needs: package
+    if: github.event_name != 'workflow_dispatch' || inputs.run_gpu_tests
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Strix Halo (iGPU, RDNA3.5)
           - gpu: gfx1151
             runner: [self-hosted, Linux, strix-halo, devlab-dispatch]
-          # Radeon AI PRO R9700 (dGPU, RDNA4)
           - gpu: gfx1201
             runner: [self-hosted, Linux, radeon-r9700, devlab-dispatch]
-
     name: gpu-hrx (${{ matrix.gpu }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
-
     steps:
       - name: Clone
-        id: checkout
         uses: actions/checkout@v6
 
-      - name: Install HRX SDK
-        id: hrx-sdk
+      - name: Download this run's HRX package
+        uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact_id }}
+          path: ${{ runner.temp }}/hrx-package
+
+      - name: Extract package
         run: |
-          HRX_SDK_PATH=${HRX_SDK_PATH:-$RUNNER_TOOL_CACHE/hrx-sdk/v0.2.0}
-          if [ ! -f "$HRX_SDK_PATH/lib/cmake/hrx/hrx-config.cmake" ] || [ ! -x "$HRX_SDK_PATH/bin/loom-link" ]; then
-            curl -L https://github.com/ROCm/hrx-system/archive/refs/tags/v0.2.0.tar.gz | tar xz -C "$RUNNER_TEMP"
-            cd "$RUNNER_TEMP/hrx-system-0.2.0"
-            python3 dev.py cmake setup
-            source .venv/bin/activate
-            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_SHARED_LIBS=OFF -DIREE_ENABLE_WERROR_FLAG=OFF \
-                  -DLIBHRX_BUILD=ON -DLIBHRX_BUILD_HIP_BINDING=OFF -DLIBHRX_BUILD_PASSTHROUGH=OFF -DLIBHRX_BUILD_CTS=OFF
-            cmake --build build --target hrx hrx-info loomc_shared loom-link
-            cmake --install build --prefix "$HRX_SDK_PATH" --component HrxPublicDist
-            cmake --install build --prefix "$HRX_SDK_PATH" --component IREETool-loom-link
-          fi
-          echo "HRX_SDK_PATH=$HRX_SDK_PATH" >> "$GITHUB_ENV"
+          (cd "$RUNNER_TEMP/hrx-package" && sha256sum --check hrx-ci.tar.gz.sha256)
+          python3 ci/hrx_package.py unpack --archive "$RUNNER_TEMP/hrx-package/hrx-ci.tar.gz"
+          echo "LD_LIBRARY_PATH=$GITHUB_WORKSPACE/hrx-runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
 
-      - name: ccache
-        uses: ggml-org/ccache-action@v1.2.24
-        with:
-          restore: false
-          save: false
-
-      - name: ccache-buckets-restore
-        uses: ./.github/actions/ccache-buckets
-        with:
-          key: self-hosted-gpu-hrx-${{ matrix.gpu }}
-          folder: llama.cpp
-          hf_bucket: ggml-org/cache
-
-      - name: Test
-        id: ggml-ci
-        run: |
-          GG_BUILD_HRX=1 bash ./ci/run.sh "$RUNNER_TEMP/results/llama.cpp" "$RUNNER_TEMP/mnt/llama.cpp"
-
-      - name: ccache-buckets-save
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
-        uses: ./.github/actions/ccache-buckets
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN_CACHE_OUTPUT }}
-        with:
-          key: self-hosted-gpu-hrx-${{ matrix.gpu }}
-          folder: llama.cpp
-          evict-old-files: 1d
-          hf_bucket: ggml-org/cache
-          save: true
+      - name: Test without compiling
+        run: GG_BUILD_HRX=1 GG_TEST_ONLY=1 bash ./ci/run.sh "$RUNNER_TEMP/results/llama.cpp" "$RUNNER_TEMP/mnt/llama.cpp"
