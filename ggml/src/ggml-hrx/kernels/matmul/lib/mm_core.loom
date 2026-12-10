@@ -1,19 +1,6 @@
-// Weight type 2 is Q4_0. Weight units are 16-bit halves.
+// The selected weight format defines the block size and address unit.
 
-template.decl @ggml.weight.block(%wtype: index) -> (index, index)
-
-template.decl @ggml.weight.values4(%wtype: index, %weight: buffer, %w_span: index, %block_base: index, %j: index) -> (vector<4xf32>)
-
-// k is a multiple of 4 and below K.
-func.def inline @ggml_hrx_mm_quant4(%wtype: index, %weight: buffer, %w_span: index, %row_base: index, %k: index) -> (vector<4xf32>) {
-  %block_values, %block_units = template.apply<@ggml.weight.block>(%wtype) : (index) -> (index, index)
-  %block = index.div %k, %block_values : index
-  %j = index.rem %k, %block_values : index
-  %block_offset = index.mul %block, %block_units : index
-  %block_base = index.add %row_base, %block_offset : index
-  %values = template.apply<@ggml.weight.values4>(%wtype, %weight, %w_span, %block_base, %j) : (index, buffer, index, index, index) -> (vector<4xf32>)
-  func.return %values : vector<4xf32>
-}
+func.decl @ggml_hrx_weight_values4(%wtype: index, %weight: buffer, %w_span: index, %row_base: index, %k: index) -> (vector<4xf32>)
 
 func.def inline @ggml_hrx_mm_load_input(%input: buffer, %x_span: index, %index: index) -> (f32) {
   %c0_offset = index.constant 0 : offset
@@ -50,7 +37,7 @@ func.def inline @ggml_hrx_mm_weight4(%wtype: index, %weight: buffer, %w_span: in
   %values = scf.if %row_valid -> (vector<4xf32>) {
     %k_in = index.cmp ult, %k, %k_size : index
     %quant_values = scf.if %k_in -> (vector<4xf32>) {
-      %decoded = func.call @ggml_hrx_mm_quant4(%wtype, %weight, %w_span, %row_base, %k) : (index, buffer, index, index, index) -> (vector<4xf32>)
+      %decoded = func.call @ggml_hrx_weight_values4(%wtype, %weight, %w_span, %row_base, %k) : (index, buffer, index, index, index) -> (vector<4xf32>)
       scf.yield %decoded : vector<4xf32>
     } else {
       scf.yield %zero4 : vector<4xf32>

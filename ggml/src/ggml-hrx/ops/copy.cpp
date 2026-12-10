@@ -41,8 +41,7 @@ static bool ggml_hrx_launch_strides(const ggml_tensor * t, int64_t s[GGML_MAX_DI
 bool ggml_hrx_supports_cpy(const ggml_hrx_device_context * dev, const ggml_tensor * op) {
     GGML_UNUSED(dev);
     const ggml_tensor * src = op->src[0];
-    if (src == nullptr || src->type != GGML_TYPE_F32 || ggml_hrx_cpy_dst_code(op->type) < 0 ||
-        ggml_nelements(src) != ggml_nelements(op)) {
+    if (ggml_hrx_cpy_dst_code(op->type) < 0 || ggml_nelements(src) != ggml_nelements(op)) {
         return false;
     }
     int64_t s[GGML_MAX_DIMS];
@@ -91,7 +90,7 @@ bool ggml_hrx_supports_set_rows(const ggml_hrx_device_context * dev, const ggml_
     GGML_UNUSED(dev);
     const ggml_tensor * src = op->src[0];
     const ggml_tensor * ids = op->src[1];
-    if (src->type != GGML_TYPE_F32 || ggml_hrx_cpy_dst_code(op->type) < 0 || ids->type != GGML_TYPE_I64) {
+    if (ggml_hrx_cpy_dst_code(op->type) < 0) {
         return false;
     }
     int64_t s[GGML_MAX_DIMS];
