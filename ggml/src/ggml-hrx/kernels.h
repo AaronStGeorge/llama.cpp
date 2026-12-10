@@ -73,6 +73,22 @@ public:
                     ggml_hrx_symbol_mul_mat_vec_xs, ggml_hrx_symbol_mul_mat_tiled,
                     // matmul/mul_mat_wmma.loom
                     ggml_hrx_symbol_mul_mat_wmma);
+        register_op({ { GGML_OP_MUL_MAT }, { GGML_TYPE_Q4_K, GGML_TYPE_F32 } },
+                    /* compute  */ ggml_hrx_op_mul_mat,
+                    /* supports */ ggml_hrx_supports_mul_mat,
+                    /* kernels  */
+                    // matmul/mul_mat.loom
+                    ggml_hrx_symbol_mul_mat_vec_q4_k, ggml_hrx_symbol_mul_mat_tiled_q4_k,
+                    // matmul/mul_mat_wmma.loom
+                    ggml_hrx_symbol_mul_mat_wmma_q4_k);
+        register_op({ { GGML_OP_MUL_MAT }, { GGML_TYPE_Q6_K, GGML_TYPE_F32 } },
+                    /* compute  */ ggml_hrx_op_mul_mat,
+                    /* supports */ ggml_hrx_supports_mul_mat,
+                    /* kernels  */
+                    // matmul/mul_mat.loom
+                    ggml_hrx_symbol_mul_mat_vec_q6_k, ggml_hrx_symbol_mul_mat_tiled_q6_k,
+                    // matmul/mul_mat_wmma.loom
+                    ggml_hrx_symbol_mul_mat_wmma_q6_k);
     }
 
     bool supports(const ggml_hrx_device_context * dev, const ggml_tensor * node) const {

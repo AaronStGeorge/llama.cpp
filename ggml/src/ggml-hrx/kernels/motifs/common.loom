@@ -51,3 +51,45 @@ template.def<@ggml.f16.bits_f32> device @ggml_f16_bits_f32(%bits: i16) -> (f32) 
   %value = scalar.extf %half : f16 to f32
   template.return %value : f32
 }
+
+template.decl @ggml.mem.word(%weight: buffer, %span: index, %index: index) -> (i32)
+
+template.def<@ggml.mem.word> device @ggml_mem_word(%weight: buffer, %span: index, %index: index) -> (i32) {
+  %c0_offset = index.constant 0 : offset
+  %c0_i32 = scalar.constant 0 : i32
+  %words = buffer.view %weight[%c0_offset] : buffer -> view<[%span]xi32>
+  %off = index.assume %index [range(%index, 0, 2147483646)] : index
+  %ok = index.cmp ult, %off, %span : index
+  %value = scf.if %ok -> (i32) {
+    %loaded = view.load %words[%off] : view<[%span]xi32> -> i32
+    scf.yield %loaded : i32
+  } else {
+    scf.yield %c0_i32 : i32
+  }
+  template.return %value : i32
+}
+
+func.def inline @ggml_u8_affine8(%q: vector<2xi32>, %d_scale: f32, %neg_min: f32) -> (vector<8xf16>) {
+  %q_i8 = vector.bitcast %q : vector<2xi32> to vector<8xi8>
+  %q_f32 = vector.uitofp %q_i8 : vector<8xi8> to vector<8xf32>
+  %scale_vector = vector.splat %d_scale : vector<8xf32>
+  %min_vector = vector.splat %neg_min : vector<8xf32>
+  %values = vector.fmaf %q_f32, %scale_vector, %min_vector : vector<8xf32>
+  %values_f16 = vector.fptrunc %values : vector<8xf32> to vector<8xf16>
+  func.return %values_f16 : vector<8xf16>
+}
+
+template.decl @ggml.weight.block(%wtype: index) -> (index, index)
+
+template.decl @ggml.weight.values4(%wtype: index, %weight: buffer, %w_span: index, %block_base: index, %j: index) -> (vector<4xf32>)
+
+// k is a multiple of 4 and below K.
+func.def inline @ggml_hrx_weight_values4(%wtype: index, %weight: buffer, %w_span: index, %row_base: index, %k: index) -> (vector<4xf32>) {
+  %block_values, %block_units = template.apply<@ggml.weight.block>(%wtype) : (index) -> (index, index)
+  %block = index.div %k, %block_values : index
+  %j = index.rem %k, %block_values : index
+  %block_offset = index.mul %block, %block_units : index
+  %block_base = index.add %row_base, %block_offset : index
+  %values = template.apply<@ggml.weight.values4>(%wtype, %weight, %w_span, %block_base, %j) : (index, buffer, index, index, index) -> (vector<4xf32>)
+  func.return %values : vector<4xf32>
+}

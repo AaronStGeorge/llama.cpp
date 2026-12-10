@@ -11,24 +11,21 @@ static bool ggml_hrx_mul_mat_wmma_arch(const ggml_hrx_device_context * dev) {
     return (op == GGML_HRX_MATRIX_OP_WMMA_GFX11 || op == GGML_HRX_MATRIX_OP_WMMA_GFX12) && dev->arch->wave32;
 }
 
-// Weight type config value of kernels/matmul/lib/mm_core.loom. The value is -1 if the type is not supported.
-static int ggml_hrx_mul_mat_weight_type(ggml_type type) {
-    switch (type) {
-        case GGML_TYPE_Q4_0: return 2;
-        default:             return -1;
-    }
+// Q4_K loads 32-bit words. Q4_0 and Q6_K blocks have 2-byte alignment.
+static size_t ggml_hrx_weight_unit(ggml_type type) {
+    return type == GGML_TYPE_Q4_K ? sizeof(uint32_t) : sizeof(uint16_t);
 }
 
-// Weight strides and spans are in halves. Q4_0 blocks have only 2-byte alignment.
 static bool ggml_hrx_mul_mat_weight_strides(const ggml_tensor * w, int64_t s[GGML_MAX_DIMS]) {
-    if (w->view_offs % 2 != 0) {
+    const size_t unit = ggml_hrx_weight_unit(w->type);
+    if (w->view_offs % unit != 0) {
         return false;
     }
     for (int i = 0; i < GGML_MAX_DIMS; ++i) {
-        if (w->nb[i] % 2 != 0) {
+        if (w->nb[i] % unit != 0) {
             return false;
         }
-        s[i] = (int64_t) (w->nb[i] / 2);
+        s[i] = (int64_t) (w->nb[i] / unit);
     }
     return true;
 }
@@ -36,7 +33,7 @@ static bool ggml_hrx_mul_mat_weight_strides(const ggml_tensor * w, int64_t s[GGM
 bool ggml_hrx_supports_mul_mat(const ggml_hrx_device_context * dev, const ggml_tensor * op) {
     const ggml_tensor * w = op->src[0];
     const ggml_tensor * x = op->src[1];
-    if (op->type != GGML_TYPE_F32) {
+    if (op->type != GGML_TYPE_F32 || op->src[2] || op->src[3] || w->nb[0] != ggml_type_size(w->type)) {
         return false;
     }
     // graph_compute skips an empty dst (for example no output rows).
@@ -74,8 +71,7 @@ static bool ggml_hrx_mul_mat_use_wmma(const ggml_tensor * node, const int64_t xs
 }
 
 bool ggml_hrx_op_mul_mat(ggml_backend_hrx_context * ctx, const ggml_tensor * node,
-                         const char * vec_kernel, const char * tiled_kernel,
-                         const char * wmma_kernel) {
+                         const char * vec_kernel, const char * tiled_kernel, const char * wmma_kernel) {
     const ggml_tensor * w = node->src[0];
     const ggml_tensor * x = node->src[1];
 
@@ -87,37 +83,29 @@ bool ggml_hrx_op_mul_mat(ggml_backend_hrx_context * ctx, const ggml_tensor * nod
     ggml_hrx_elem_strides(node, ds);
 
     const ggml_hrx_mul_mat_vec_tune & mv = ctx->device->tune->mul_mat_vec[w->type];
-    // The vector kernel reads K in 256-value superblocks with 4-wide activation loads.
-    // The choice does not depend on the column count. Thus a column gets the same result for each batch size.
-    const bool k_tail = w->ne[0] % 256 != 0;
-    const bool vec    = x->ne[1] <= mv.max_cols && w->ne[0] <= mv.xs_max_k && xs[0] == 1;
-    const bool wmma   = x->ne[1] > mv.max_cols && ggml_hrx_mul_mat_wmma_arch(ctx->device) &&
-                        ggml_hrx_mul_mat_use_wmma(node, xs);
+    // Q4_0 retains the activation row in registers. The K-quant vector kernels stream its blocks.
+    const bool few_cols = x->ne[1] <= mv.max_cols && xs[0] == 1;
+    const bool vec_xs   = few_cols && w->type == GGML_TYPE_Q4_0 && w->ne[0] <= mv.xs_max_k;
+    const bool vec      = vec_xs || (few_cols && w->type != GGML_TYPE_Q4_0);
+    const bool wmma     = x->ne[1] > mv.max_cols && ggml_hrx_mul_mat_wmma_arch(ctx->device) &&
+                          ggml_hrx_mul_mat_use_wmma(node, xs);
 
     const int64_t n_batch = x->ne[2] * x->ne[3];
 
     ggml_hrx_kernel_desc desc;
-    desc.symbol = (wmma ? wmma_kernel : vec ? vec_kernel : tiled_kernel);
-    desc.config = { { "ggml.mul_mat.weight_type", std::to_string(ggml_hrx_mul_mat_weight_type(w->type)) } };
-    if (vec) {
+    desc.symbol = vec ? vec_kernel : wmma ? wmma_kernel : tiled_kernel;
+    if (vec_xs) {
         desc.config.push_back({ "ggml.mul_mat.vec_cols", std::to_string(x->ne[1]) });
         desc.config.push_back({ "ggml.mul_mat.vec_xs_workgroups", std::to_string(mv.xs_wg_per_cu * ctx->device->n_cu) });
         desc.config.push_back({ "ggml.mul_mat.vec_xs_depth", std::to_string(mv.xs_depth) });
-        desc.config.push_back({ "ggml.mul_mat.vec_k_tail", k_tail ? "1" : "0" });
+        desc.config.push_back({ "ggml.mul_mat.vec_k_tail", w->ne[0] % 256 ? "1" : "0" });
     }
     ggml_hrx_kernel * kernel = ggml_hrx_get_kernel(ctx->device, desc);
 
-    std::vector<int64_t> workload;
-    if (vec) {
-        workload = { w->ne[1], w->ne[0], n_batch };
-    } else {
-        workload = { w->ne[1], x->ne[1], n_batch };
-    }
-
-    return ggml_hrx_dispatch(ctx, kernel, workload,
+    return ggml_hrx_dispatch(ctx, kernel, { w->ne[1], vec_xs ? w->ne[0] : x->ne[1], n_batch },
         {
             w->ne[0], w->ne[1], x->ne[1], x->ne[2], x->ne[2] / w->ne[2], x->ne[3] / w->ne[3],
-            ws[1], ws[2], ws[3], (int64_t) (ggml_nbytes(w) / 2),
+            ws[1], ws[2], ws[3], (int64_t) (ggml_nbytes(w) / ggml_hrx_weight_unit(w->type)),
             xs[0], xs[1], xs[2], xs[3], (int64_t) (ggml_nbytes(x) / sizeof(float)),
             ds[1], ds[2], ds[3], (int64_t) (ggml_nbytes(node) / sizeof(float)),
         },
