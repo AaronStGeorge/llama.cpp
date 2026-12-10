@@ -8,6 +8,7 @@ both build configurations and SDK shared libraries, but no compiler or objects.
 import argparse
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -55,9 +56,11 @@ def package(source, sdk, archive):
         with tarfile.open(archive, "w:gz") as tar:
             for path in sorted(root.iterdir()):
                 tar.add(path, arcname=path.name)
+    digest = hashlib.sha256()
     with archive.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    archive.with_suffix(archive.suffix + ".sha256").write_text(f"{digest}  {archive.name}\n")
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    archive.with_suffix(archive.suffix + ".sha256").write_text(f"{digest.hexdigest()}  {archive.name}\n")
 
 
 def unpack(source, archive):
@@ -100,10 +103,11 @@ def verify(source):
                                     capture_output=True, text=True, check=True)
             if "not found" in result.stdout:
                 raise ValueError(f"Missing runtime dependency for {name}/{binary}:\n{result.stdout}")
-        print(f"{name}: {len(tests['tests'])} tests found; runtime libraries resolved")
+        logging.info("%s: %d tests found; runtime libraries resolved", name, len(tests["tests"]))
 
 
 def main():
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("pack", "unpack", "verify"))
     parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parent.parent)
