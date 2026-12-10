@@ -95,6 +95,7 @@ set_tests_properties(fixture PROPERTIES LABELS main)
             names = archive.getnames()
         self.assertFalse(any("CMakeFiles" in name or name.endswith("CMakeCache.txt") for name in names))
         self.assertTrue(self.archive.with_suffix(".gz.sha256").is_file())
+        self.assertIn("hrx-runtime/lib/libgomp.so.1", names)
 
     def test_revision_mismatch_leaves_existing_build_untouched(self):
         sentinel = self.destination / "build-ci-release" / "sentinel"

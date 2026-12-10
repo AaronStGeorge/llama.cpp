@@ -34,7 +34,7 @@ CI suite with `GG_TEST_ONLY=1`; model conversion and tests remain on the GPU hos
 `GG_BUILD_ONLY=1` builds both configurations without tests or model downloads.
 
 The archive includes `build-ci-debug/bin`, `build-ci-release/bin`, CTest metadata,
-and `hrx-runtime/lib`. It requires a checkout of the recorded source SHA, Python
+and `hrx-runtime/lib` with the SDK libraries and GCC OpenMP runtime. It requires a checkout of the recorded source SHA, Python
 3.12 or later, CTest, and an Ubuntu 24.04-compatible Linux x64 runtime. The unpacker
 relocates CTest paths and rejects a different source revision. The source checkout
 provides test scripts and vocabulary fixtures; model downloads use the existing

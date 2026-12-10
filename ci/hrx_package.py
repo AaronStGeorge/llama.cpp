@@ -2,7 +2,7 @@
 """Move HRX CI binaries and CTest metadata between checkouts of the same revision.
 
 The consumer supplies the source checkout and model cache. The archive contains
-both build configurations and SDK shared libraries, but no compiler or objects.
+both build configurations, SDK shared libraries and OpenMP, but no compiler or objects.
 """
 
 import argparse
@@ -51,6 +51,12 @@ def package(source, sdk, archive):
         runtime.mkdir(parents=True)
         for library in (sdk / "lib").glob("*.so*"):
             shutil.copy2(library, runtime / library.name)
+        # Minimal consumer images do not necessarily include the GCC OpenMP runtime.
+        openmp = Path(subprocess.check_output(["cc", "-print-file-name=libgomp.so.1"], text=True).strip())
+        if not openmp.is_file():
+            raise FileNotFoundError("The build compiler could not locate libgomp.so.1")
+        shutil.copy2(openmp, runtime / "libgomp.so.1")
+        shutil.copy2("/usr/share/doc/libgomp1/copyright", runtime.parent / "libgomp-copyright")
         (root / "hrx-package.json").write_text(json.dumps({"source_sha": revision(source)}, indent=2) + "\n")
         archive.parent.mkdir(parents=True, exist_ok=True)
         with tarfile.open(archive, "w:gz") as tar:
