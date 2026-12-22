@@ -16,8 +16,7 @@ static int ggml_hrx_cpy_dst_code(ggml_type type) {
 bool ggml_hrx_supports_cpy(const ggml_hrx_device_context * dev, const ggml_tensor * op) {
     GGML_UNUSED(dev);
     const ggml_tensor * src = op->src[0];
-    if (src == nullptr || src->type != GGML_TYPE_F32 || ggml_hrx_cpy_dst_code(op->type) < 0 ||
-        ggml_nelements(src) != ggml_nelements(op)) {
+    if (ggml_hrx_cpy_dst_code(op->type) < 0 || ggml_nelements(src) != ggml_nelements(op)) {
         return false;
     }
     int64_t s[GGML_MAX_DIMS];
@@ -68,7 +67,7 @@ bool ggml_hrx_supports_set_rows(const ggml_hrx_device_context * dev, const ggml_
     GGML_UNUSED(dev);
     const ggml_tensor * src = op->src[0];
     const ggml_tensor * ids = op->src[1];
-    if (src->type != GGML_TYPE_F32 || ggml_hrx_cpy_dst_code(op->type) < 0 || ids->type != GGML_TYPE_I64) {
+    if (ggml_hrx_cpy_dst_code(op->type) < 0) {
         return false;
     }
     int64_t s[GGML_MAX_DIMS];
@@ -120,10 +119,10 @@ bool ggml_hrx_supports_concat(const ggml_hrx_device_context * dev, const ggml_te
     const ggml_tensor * a   = op->src[0];
     const ggml_tensor * b   = op->src[1];
     const int32_t       dim = ggml_get_op_params_i32(op, 0);
-    if (a == nullptr || b == nullptr || dim < 0 || dim >= GGML_MAX_DIMS) {
+    if (dim < 0 || dim >= GGML_MAX_DIMS) {
         return false;
     }
-    if (op->type != GGML_TYPE_F32 || a->type != GGML_TYPE_F32 || b->type != GGML_TYPE_F32 || !ggml_is_contiguous(op)) {
+    if (op->type != GGML_TYPE_F32 || !ggml_is_contiguous(op)) {
         return false;
     }
     if (ggml_is_empty(op) || ggml_is_empty(a) || ggml_is_empty(b)) {
@@ -184,7 +183,7 @@ bool ggml_hrx_op_concat(ggml_backend_hrx_context * ctx,
 bool ggml_hrx_supports_pad(const ggml_hrx_device_context * dev, const ggml_tensor * op) {
     GGML_UNUSED(dev);
     const ggml_tensor * src = op->src[0];
-    if (src == nullptr || op->type != GGML_TYPE_F32 || src->type != GGML_TYPE_F32 || !ggml_is_contiguous(op)) {
+    if (op->type != GGML_TYPE_F32 || !ggml_is_contiguous(op)) {
         return false;
     }
     if (ggml_get_op_params_i32(op, 8) != 0) {

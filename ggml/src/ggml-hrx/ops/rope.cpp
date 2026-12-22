@@ -27,7 +27,7 @@ bool ggml_hrx_supports_rope(const ggml_hrx_device_context * dev, const ggml_tens
     const ggml_tensor * src = op->src[0];
     const ggml_tensor * pos = op->src[1];
     const ggml_tensor * ff  = op->src[2];
-    if (src->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32 || pos->type != GGML_TYPE_I32) {
+    if (op->type != GGML_TYPE_F32) {
         return false;
     }
     if (!ggml_is_contiguous(pos)) {

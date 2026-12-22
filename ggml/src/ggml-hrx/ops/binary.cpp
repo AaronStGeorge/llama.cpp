@@ -18,10 +18,7 @@ bool ggml_hrx_supports_binary(const ggml_hrx_device_context * dev, const ggml_te
     GGML_UNUSED(dev);
     const ggml_tensor * a = op->src[0];
     const ggml_tensor * b = op->src[1];
-    if (ggml_hrx_binary_code(op->op) < 0 || a == nullptr || b == nullptr) {
-        return false;
-    }
-    if (op->type != GGML_TYPE_F32 || a->type != GGML_TYPE_F32 || b->type != GGML_TYPE_F32) {
+    if (ggml_hrx_binary_code(op->op) < 0 || op->type != GGML_TYPE_F32) {
         return false;
     }
     if (!ggml_is_contiguous(op) || !ggml_can_repeat(a, op) || !ggml_can_repeat(b, op)) {

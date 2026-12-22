@@ -5,6 +5,7 @@
 struct ggml_hrx_device_context;
 struct ggml_backend_hrx_context;
 
+// The registry checks the required input types before it calls supports_X or op_X.
 // supports_X must return true only for nodes that op_X can run. op_X returns false on failure.
 
 bool ggml_hrx_supports_fill(const ggml_hrx_device_context * dev, const ggml_tensor * op);
@@ -48,12 +49,12 @@ bool ggml_hrx_supports_set_rows(const ggml_hrx_device_context * dev, const ggml_
 bool ggml_hrx_op_set_rows(ggml_backend_hrx_context * ctx, const ggml_tensor * node, const char * rows_kernel);
 
 bool ggml_hrx_supports_get_rows(const ggml_hrx_device_context * dev, const ggml_tensor * op);
-bool ggml_hrx_op_get_rows(ggml_backend_hrx_context * ctx,
-                          const ggml_tensor *        node,
-                          const char *               q4_k_kernel,
-                          const char *               stream_kernel,
-                          const char *               rows_kernel,
-                          const char *               f32_kernel);
+bool ggml_hrx_op_get_rows_q4_k(ggml_backend_hrx_context * ctx, const ggml_tensor * node, const char * q4_k_kernel);
+bool ggml_hrx_op_get_rows_f32(ggml_backend_hrx_context * ctx,
+                              const ggml_tensor *        node,
+                              const char *               stream_kernel,
+                              const char *               rows_kernel,
+                              const char *               f32_kernel);
 
 bool ggml_hrx_supports_rms_norm(const ggml_hrx_device_context * dev, const ggml_tensor * op);
 bool ggml_hrx_op_rms_norm(ggml_backend_hrx_context * ctx,
