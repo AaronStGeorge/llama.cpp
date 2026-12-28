@@ -5,6 +5,7 @@
 #include "kernels.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cinttypes>
 #include <cstring>
 #include <limits>
@@ -34,6 +35,7 @@ bool ggml_hrx_check(hrx_status_t status, const char * expr, const char * file, i
 struct ggml_hrx_buffer_context {
     ggml_hrx_device_context * dev    = nullptr;
     hrx_buffer_t              buffer = nullptr;
+    uint64_t                  id     = 0;
 };
 
 static void * ggml_backend_hrx_buffer_get_base(ggml_backend_buffer_t buffer) {
@@ -207,7 +209,10 @@ static ggml_backend_buffer_t ggml_backend_hrx_buffer_type_alloc_buffer(ggml_back
         }
     }
 
+    // HRX retains the native allocation, but the handle address can be reused after buffer_free.
+    static std::atomic<uint64_t> next_id{ 1 };
     auto * ctx   = new ggml_hrx_buffer_context;
+    ctx->id      = next_id.fetch_add(1, std::memory_order_relaxed);
     ctx->dev     = dev;
     ctx->buffer  = allocation;
     return ggml_backend_buffer_init(buft, ggml_backend_hrx_buffer_interface, ctx, size);
@@ -319,6 +324,100 @@ ggml_hrx_kernel * ggml_hrx_get_kernel(ggml_hrx_device_context * dev, const ggml_
     return slot.get();
 }
 
+static bool ggml_hrx_compute_required(const ggml_tensor * node) {
+    return !ggml_is_empty(node) && !ggml_op_is_empty(node->op) && (node->flags & GGML_TENSOR_FLAG_COMPUTE) != 0;
+}
+
+// All launch arguments come from the node parameters, the tensor layouts and the fixed device tuning.
+// Tensor data pointers encode offsets. Include the allocation ID to distinguish identical offsets in different buffers.
+struct ggml_hrx_binding {
+    uint64_t  id;
+    uintptr_t data;
+    ggml_type type;
+    int64_t   ne[GGML_MAX_DIMS];
+    size_t    nb[GGML_MAX_DIMS];
+
+    static uint64_t allocation(const ggml_tensor * t) {
+        if (!ggml_hrx_tensor_on_device(t)) {
+            return 0;
+        }
+        return ((ggml_hrx_buffer_context *) ggml_hrx_tensor_buffer(t)->context)->id;
+    }
+
+    explicit ggml_hrx_binding(const ggml_tensor * t) : id(allocation(t)), data((uintptr_t) t->data), type(t->type) {
+        std::memcpy(ne, t->ne, sizeof(ne));
+        std::memcpy(nb, t->nb, sizeof(nb));
+    }
+
+    bool matches(const ggml_tensor * t) const {
+        return id == allocation(t) && data == (uintptr_t) t->data && type == t->type &&
+               std::memcmp(ne, t->ne, sizeof(ne)) == 0 && std::memcmp(nb, t->nb, sizeof(nb)) == 0;
+    }
+};
+
+struct ggml_hrx_graph {
+    struct operation {
+        ggml_op  op;
+        int32_t  params[GGML_MAX_OP_PARAMS / sizeof(int32_t)];
+        uint32_t sources = 0;
+    };
+
+    uint64_t                      uid;
+    std::vector<operation>        ops;
+    std::vector<ggml_hrx_binding> bindings;
+    hrx_graph_t                   graph = nullptr;
+    hrx_graph_node_t              last  = nullptr;
+    hrx_graph_exec_t              exec  = nullptr;
+    size_t                        scratch_generation = 0;
+
+    ~ggml_hrx_graph() {
+        hrx_graph_exec_release(exec);
+        hrx_graph_release(graph);
+    }
+
+    void save(const ggml_tensor * node) {
+        operation & op = ops.emplace_back();
+        op.op = node->op;
+        std::memcpy(op.params, node->op_params, sizeof(op.params));
+        bindings.emplace_back(node);
+        for (int i = 0; i < GGML_MAX_SRC; ++i) {
+            if (node->src[i]) {
+                op.sources |= 1u << i;
+                bindings.emplace_back(node->src[i]);
+            }
+        }
+    }
+
+    bool matches(const ggml_cgraph * cgraph, size_t generation) const {
+        if (scratch_generation && scratch_generation != generation) {
+            return false;
+        }
+        size_t n = 0;
+        size_t b = 0;
+        for (int i = 0; i < cgraph->n_nodes; ++i) {
+            const ggml_tensor * node = cgraph->nodes[i];
+            if (!ggml_hrx_compute_required(node)) {
+                continue;
+            }
+            if (n == ops.size()) {
+                return false;
+            }
+            const operation & op = ops[n++];
+            if (op.op != node->op || std::memcmp(op.params, node->op_params, sizeof(op.params)) != 0 ||
+                !bindings[b++].matches(node)) {
+                return false;
+            }
+            for (int j = 0; j < GGML_MAX_SRC; ++j) {
+                const ggml_tensor * src = node->src[j];
+                if (bool(op.sources & (1u << j)) != (src != nullptr) || (src && !bindings[b++].matches(src))) {
+                    return false;
+                }
+            }
+        }
+        return n == ops.size();
+    }
+};
+
 bool ggml_hrx_dispatch(ggml_backend_hrx_context * ctx, ggml_hrx_kernel * kernel, const std::vector<int64_t> & workload,
                        const std::vector<int64_t> & scalars, const std::vector<const ggml_tensor *> & buffers) {
     if (kernel == nullptr) {
@@ -371,6 +470,13 @@ bool ggml_hrx_dispatch(ggml_backend_hrx_context * ctx, ggml_hrx_kernel * kernel,
         { launch.workgroup_size[0],  launch.workgroup_size[1],  launch.workgroup_size[2] },
         launch.subgroup_size,
     };
+    if (auto * rec = ctx->recording) {
+        const hrx_graph_kernel_node_attrs_t attrs = {
+            kernel->executable, kernel->export_ordinal, config, constants.data(), constants.size(), refs.data(), refs.size(), 0,
+        };
+        const hrx_graph_node_t prev = rec->last;
+        return GGML_HRX_CHECK(hrx_graph_add_kernel_node(rec->graph, &prev, prev ? 1 : 0, &attrs, &rec->last));
+    }
     return GGML_HRX_CHECK(hrx_stream_dispatch(ctx->stream, kernel->executable, kernel->export_ordinal, &config,
                                               constants.data(), constants.size(), refs.data(), refs.size(), 0));
 }
@@ -394,6 +500,10 @@ const ggml_tensor * ggml_hrx_scratch(ggml_backend_hrx_context * ctx, size_t size
         t.ne[1] = t.ne[2] = t.ne[3] = 1;
         t.nb[0]         = 1;
         t.nb[1] = t.nb[2] = t.nb[3] = size;
+    }
+    // Growth after the first use changes the bindings a fresh traversal would produce on the next call.
+    if (ctx->recording && !ctx->recording->scratch_generation) {
+        ctx->recording->scratch_generation = ctx->scratch.size();
     }
     return &ctx->scratch_tensor;
 }
@@ -462,6 +572,7 @@ static void ggml_hrx_stream_finish(ggml_backend_hrx_context * ctx) {
 static void ggml_backend_hrx_free(ggml_backend_t backend) {
     auto * ctx = (ggml_backend_hrx_context *) backend->context;
     GGML_HRX_CHECK(hrx_stream_synchronize(ctx->stream));
+    ctx->graphs.clear();
     hrx_stream_release(ctx->stream);
     ggml_hrx_readback_release(ctx);
     for (ggml_backend_buffer_t buffer : ctx->scratch) {
@@ -492,8 +603,11 @@ static bool ggml_hrx_wait_uploads(ggml_backend_hrx_context * ctx) {
     if (point.value <= ctx->upload_wait) {
         return true;
     }
+    if (!GGML_HRX_CHECK(hrx_stream_wait_on(ctx->stream, point))) {
+        return false;
+    }
     ctx->upload_wait = point.value;
-    return GGML_HRX_CHECK(hrx_stream_wait_on(ctx->stream, point));
+    return true;
 }
 
 static void ggml_backend_hrx_set_tensor_async(ggml_backend_t backend, ggml_tensor * tensor, const void * data,
@@ -579,6 +693,13 @@ static bool ggml_hrx_op_fill(ggml_backend_hrx_context * ctx, const ggml_tensor *
         pattern_size = sizeof(ggml_fp16_t);
     }
     auto * bctx = (ggml_hrx_buffer_context *) ggml_hrx_tensor_buffer(node)->context;
+    if (auto * rec = ctx->recording) {
+        const hrx_graph_fill_buffer_node_attrs_t attrs = {
+            { bctx->buffer, ggml_hrx_tensor_offset(node), size }, pattern, pattern_size,
+        };
+        const hrx_graph_node_t prev = rec->last;
+        return GGML_HRX_CHECK(hrx_graph_add_fill_buffer_node(rec->graph, &prev, prev ? 1 : 0, &attrs, &rec->last));
+    }
     return GGML_HRX_CHECK(
         hrx_stream_fill_buffer(ctx->stream, bctx->buffer, ggml_hrx_tensor_offset(node), size, &pattern, pattern_size));
 }
@@ -615,40 +736,93 @@ static bool ggml_hrx_compute_node(ggml_backend_hrx_context * ctx, const ggml_ten
     }
 }
 
-static enum ggml_status ggml_backend_hrx_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
-    auto *                ctx       = (ggml_backend_hrx_context *) backend->context;
+static bool ggml_hrx_run_nodes(ggml_backend_hrx_context * ctx, const ggml_cgraph * cgraph) {
     const ggml_hrx_tune * tune      = ctx->device->tune;
     int                   n_pending = 0;
     // The GPU starts work while the host records the next nodes. A short first interval starts a small graph sooner.
     int                   n_submit  = tune->nodes_first_submit;
 
-    if (!ggml_hrx_wait_uploads(ctx)) {
-        return GGML_STATUS_FAILED;
-    }
-
     for (int i = 0; i < cgraph->n_nodes; i++) {
         const ggml_tensor * node = cgraph->nodes[i];
-        if (ggml_is_empty(node) || ggml_op_is_empty(node->op) || (node->flags & GGML_TENSOR_FLAG_COMPUTE) == 0) {
+        if (!ggml_hrx_compute_required(node)) {
             continue;
         }
         if (!ggml_hrx_compute_node(ctx, node)) {
             GGML_LOG_ERROR("%s: failed to run node %d (%s, %s)\n", __func__, i, ggml_op_desc(node), node->name);
-            return GGML_STATUS_FAILED;
+            return false;
+        }
+        if (ctx->recording) {
+            ctx->recording->save(node);
+            continue;
         }
         if (++n_pending >= n_submit) {
             n_pending = 0;
             n_submit  = std::min(2 * n_submit, tune->nodes_per_submit);
             if (!GGML_HRX_CHECK(hrx_stream_flush(ctx->stream))) {
-                return GGML_STATUS_FAILED;
+                return false;
             }
         }
     }
 
-    // synchronize waits for the graph.
-    if (!GGML_HRX_CHECK(hrx_stream_flush(ctx->stream))) {
+    return ctx->recording || GGML_HRX_CHECK(hrx_stream_flush(ctx->stream));
+}
+
+static ggml_hrx_graph * ggml_hrx_prepare_graph(ggml_backend_hrx_context * ctx, const ggml_cgraph * cgraph) {
+    static constexpr size_t max_graphs = 4;
+    auto & graphs = ctx->graphs;
+    auto it = std::find_if(graphs.begin(), graphs.end(), [&](const auto & g) { return g->uid == cgraph->uid; });
+    auto retire = graphs.end();
+    if (it == graphs.end()) {
+        // The scheduler assigns new split UIDs after a reset, even when every binding is identical.
+        it = std::find_if(graphs.begin(), graphs.end(), [&](const auto & g) {
+            return g->matches(cgraph, ctx->scratch.size());
+        });
+    } else if (!(*it)->matches(cgraph, ctx->scratch.size())) {
+        retire = it;
+        it = graphs.end();
+    }
+    if (it != graphs.end()) {
+        (*it)->uid = cgraph->uid;
+        std::rotate(it, it + 1, graphs.end());
+        return graphs.back().get();
+    }
+
+    // Bound the native allocations retained by old splits. Retire launches before dropping their executable.
+    if (retire == graphs.end() && graphs.size() == max_graphs) {
+        retire = graphs.begin();
+    }
+    if (retire != graphs.end()) {
+        if (!GGML_HRX_CHECK(hrx_stream_wait(ctx->stream))) {
+            return nullptr;
+        }
+        graphs.erase(retire);
+    }
+    auto rec = std::make_unique<ggml_hrx_graph>();
+    rec->uid = cgraph->uid;
+    if (!GGML_HRX_CHECK(hrx_graph_create(ctx->device->device, 0, &rec->graph))) {
+        return nullptr;
+    }
+    ctx->recording = rec.get();
+    const bool ok = ggml_hrx_run_nodes(ctx, cgraph);
+    ctx->recording = nullptr;
+    if (!ok || !GGML_HRX_CHECK(hrx_graph_instantiate(rec->graph, ctx->device->stream_queue, 0, &rec->exec))) {
+        return nullptr;
+    }
+    graphs.push_back(std::move(rec));
+    return graphs.back().get();
+}
+
+static enum ggml_status ggml_backend_hrx_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
+    auto * ctx = (ggml_backend_hrx_context *) backend->context;
+    if (!ggml_hrx_wait_uploads(ctx)) {
         return GGML_STATUS_FAILED;
     }
-    return GGML_STATUS_SUCCESS;
+    if (cgraph->uid == 0) {
+        return ggml_hrx_run_nodes(ctx, cgraph) ? GGML_STATUS_SUCCESS : GGML_STATUS_FAILED;
+    }
+    // Launch flushes earlier stream work. A failed launch may already have submitted part of the graph.
+    ggml_hrx_graph * graph = ggml_hrx_prepare_graph(ctx, cgraph);
+    return graph && GGML_HRX_CHECK(hrx_graph_exec_launch(graph->exec, ctx->stream)) ? GGML_STATUS_SUCCESS : GGML_STATUS_FAILED;
 }
 
 static const ggml_backend_i ggml_backend_hrx_interface = {

@@ -59,11 +59,16 @@ struct ggml_hrx_device_context {
     std::map<std::string, std::unique_ptr<ggml_hrx_kernel>> kernels;
 };
 
+struct ggml_hrx_graph;
+
 struct ggml_backend_hrx_context {
     ggml_hrx_device_context * device      = nullptr;
     hrx_stream_t              stream      = nullptr;
     std::string               name;
     uint64_t                  upload_wait = 0; // Last buffer_stream timeline value that this stream waits on.
+
+    std::vector<std::unique_ptr<ggml_hrx_graph>> graphs;
+    ggml_hrx_graph *                             recording = nullptr;
 
     // Mapped host memory for get_tensor_async. The stream copies into it. synchronize copies it to the caller memory.
     struct readback_copy {
