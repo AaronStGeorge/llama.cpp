@@ -215,7 +215,7 @@ bool ggml_hrx_op_flash_attn_ext(ggml_backend_hrx_context * ctx, const ggml_tenso
                     mask != nullptr ? 1 : 0, m_ne2, m_ne3, ms[1], ms[2], ms[3], m_span,
                     ggml_nelements(node), (int64_t) scale_bits, n_split, chunk, part_span,
                 },
-                { q, k, v, mask != nullptr ? mask : q, node, part })) {
+                { q, k, v, mask != nullptr ? mask : q, node, part }, n_split == 1 ? 4 : 5, n_split == 1 ? 5 : 4)) {
             return false;
         }
         if (n_split == 1) {

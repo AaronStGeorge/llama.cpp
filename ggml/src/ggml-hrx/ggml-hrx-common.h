@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -59,11 +60,20 @@ struct ggml_hrx_device_context {
     std::map<std::string, std::unique_ptr<ggml_hrx_kernel>> kernels;
 };
 
+struct ggml_hrx_batch;
+
 struct ggml_backend_hrx_context {
     ggml_hrx_device_context * device      = nullptr;
     hrx_stream_t              stream      = nullptr;
     std::string               name;
     uint64_t                  upload_wait = 0; // Last buffer_stream timeline value that this stream waits on.
+
+    struct submission {
+        hrx_graph_exec_t exec;
+        uint64_t         completion;
+    };
+    ggml_hrx_batch *       batch = nullptr;
+    std::deque<submission> submitted;
 
     // Mapped host memory for get_tensor_async. The stream copies into it. synchronize copies it to the caller memory.
     struct readback_copy {
@@ -102,11 +112,13 @@ ggml_hrx_kernel * ggml_hrx_get_kernel(ggml_hrx_device_context * dev, const ggml_
 // workload: the root kernel.def arguments. They set the launch config.
 // scalars: the launch() index arguments, in order. Each value must be >= 0.
 // buffers: the launch() buffer arguments, in order. Each binds the data range of its tensor, with the view offset.
+// Each dispatch writes one binding (the last by default) and reads all others except an optional unused binding.
 bool ggml_hrx_dispatch(ggml_backend_hrx_context *         ctx,
                        ggml_hrx_kernel *                  kernel,
                        const std::vector<int64_t> &       workload,
                        const std::vector<int64_t> &       scalars,
-                       const std::vector<const ggml_tensor *> & buffers);
+                       const std::vector<const ggml_tensor *> & buffers,
+                       size_t output = SIZE_MAX, size_t unused = SIZE_MAX);
 
 // Returns a device scratch tensor of at least size bytes. Its contents do not persist between ops.
 // Returns nullptr on failure.

@@ -319,8 +319,99 @@ ggml_hrx_kernel * ggml_hrx_get_kernel(ggml_hrx_device_context * dev, const ggml_
     return slot.get();
 }
 
+// Keep each recording and its native resources until its launch completes, even across async graph calls.
+static void ggml_hrx_retire_batches(ggml_backend_hrx_context * ctx, uint64_t completed) {
+    while (!ctx->submitted.empty() && ctx->submitted.front().completion <= completed) {
+        hrx_graph_exec_release(ctx->submitted.front().exec);
+        ctx->submitted.pop_front();
+    }
+}
+
+struct ggml_hrx_batch {
+    struct command {
+        hrx_graph_node_t node;
+        hrx_buffer_ref_t output;
+        size_t           first_read;
+        size_t           end_read;
+    };
+
+    ggml_backend_hrx_context *    ctx;
+    hrx_graph_t                   graph = nullptr;
+    std::vector<command>          commands;
+    std::vector<hrx_buffer_ref_t> reads;
+    std::vector<hrx_graph_node_t> deps;
+
+    explicit ggml_hrx_batch(ggml_backend_hrx_context * ctx) : ctx(ctx) {
+        ctx->batch = this;
+    }
+
+    ~ggml_hrx_batch() {
+        ctx->batch = nullptr;
+        hrx_graph_release(graph);
+    }
+
+    static bool overlap(const hrx_buffer_ref_t & a, const hrx_buffer_ref_t & b) {
+        return a.buffer == b.buffer && a.offset < b.offset + b.length && b.offset < a.offset + a.length;
+    }
+
+    bool reads_from(const command & cmd, const hrx_buffer_ref_t & output) const {
+        for (size_t i = cmd.first_read; i < cmd.end_read; ++i) {
+            if (overlap(reads[i], output)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // A view, an in-place output or reused scratch can alias an earlier binding through a different tensor.
+    bool prepare(const hrx_buffer_ref_t * refs, size_t count, size_t output, size_t unused = SIZE_MAX) {
+        if (!graph && !GGML_HRX_CHECK(hrx_graph_create(ctx->device->device, 0, &graph))) {
+            return false;
+        }
+        command next = { nullptr, refs[output], reads.size(), 0 };
+        for (size_t i = 0; i < count; ++i) {
+            if (i != output && i != unused) {
+                reads.push_back(refs[i]);
+            }
+        }
+        next.end_read = reads.size();
+        deps.clear();
+        for (const command & prev : commands) {
+            if (overlap(prev.output, next.output) || reads_from(next, prev.output) || reads_from(prev, next.output)) {
+                deps.push_back(prev.node);
+            }
+        }
+        commands.push_back(next);
+        return true;
+    }
+
+    bool submit() {
+        if (!graph) {
+            return GGML_HRX_CHECK(hrx_stream_flush(ctx->stream));
+        }
+        hrx_graph_exec_t exec = nullptr;
+        if (!GGML_HRX_CHECK(hrx_graph_instantiate(graph, ctx->device->stream_queue, 0, &exec))) {
+            return false;
+        }
+        // Launch orders the batch after earlier stream work. A failed launch can already have submitted commands.
+        ctx->submitted.push_back({ exec, UINT64_MAX });
+        hrx_timeline_point_t point;
+        if (!GGML_HRX_CHECK(hrx_graph_exec_launch(exec, ctx->stream)) ||
+            !GGML_HRX_CHECK(hrx_stream_get_timeline_position(ctx->stream, &point))) {
+            return false;
+        }
+        ctx->submitted.back().completion = point.value;
+        hrx_graph_release(graph);
+        graph = nullptr;
+        commands.clear();
+        reads.clear();
+        return true;
+    }
+};
+
 bool ggml_hrx_dispatch(ggml_backend_hrx_context * ctx, ggml_hrx_kernel * kernel, const std::vector<int64_t> & workload,
-                       const std::vector<int64_t> & scalars, const std::vector<const ggml_tensor *> & buffers) {
+                       const std::vector<int64_t> & scalars, const std::vector<const ggml_tensor *> & buffers,
+                       size_t output, size_t unused) {
     if (kernel == nullptr) {
         return false;
     }
@@ -371,8 +462,15 @@ bool ggml_hrx_dispatch(ggml_backend_hrx_context * ctx, ggml_hrx_kernel * kernel,
         { launch.workgroup_size[0],  launch.workgroup_size[1],  launch.workgroup_size[2] },
         launch.subgroup_size,
     };
-    return GGML_HRX_CHECK(hrx_stream_dispatch(ctx->stream, kernel->executable, kernel->export_ordinal, &config,
-                                              constants.data(), constants.size(), refs.data(), refs.size(), 0));
+    ggml_hrx_batch & batch = *ctx->batch;
+    if (!batch.prepare(refs.data(), refs.size(), output == SIZE_MAX ? refs.size() - 1 : output, unused)) {
+        return false;
+    }
+    const hrx_graph_kernel_node_attrs_t attrs = {
+        kernel->executable, kernel->export_ordinal, config, constants.data(), constants.size(), refs.data(), refs.size(), 0,
+    };
+    return GGML_HRX_CHECK(hrx_graph_add_kernel_node(batch.graph, batch.deps.data(), batch.deps.size(), &attrs,
+                                                   &batch.commands.back().node));
 }
 
 const ggml_tensor * ggml_hrx_scratch(ggml_backend_hrx_context * ctx, size_t size) {
@@ -452,6 +550,7 @@ static void ggml_hrx_stream_finish(ggml_backend_hrx_context * ctx) {
     if (!GGML_HRX_CHECK(hrx_stream_synchronize(ctx->stream))) {
         GGML_ABORT("%s: HRX synchronize failed", __func__);
     }
+    ggml_hrx_retire_batches(ctx, UINT64_MAX);
     for (const auto & c : ctx->readback_copies) {
         std::memcpy(c.dst, ctx->readback_host + c.offset, c.size);
     }
@@ -462,6 +561,7 @@ static void ggml_hrx_stream_finish(ggml_backend_hrx_context * ctx) {
 static void ggml_backend_hrx_free(ggml_backend_t backend) {
     auto * ctx = (ggml_backend_hrx_context *) backend->context;
     GGML_HRX_CHECK(hrx_stream_synchronize(ctx->stream));
+    ggml_hrx_retire_batches(ctx, UINT64_MAX);
     hrx_stream_release(ctx->stream);
     ggml_hrx_readback_release(ctx);
     for (ggml_backend_buffer_t buffer : ctx->scratch) {
@@ -579,8 +679,15 @@ static bool ggml_hrx_op_fill(ggml_backend_hrx_context * ctx, const ggml_tensor *
         pattern_size = sizeof(ggml_fp16_t);
     }
     auto * bctx = (ggml_hrx_buffer_context *) ggml_hrx_tensor_buffer(node)->context;
-    return GGML_HRX_CHECK(
-        hrx_stream_fill_buffer(ctx->stream, bctx->buffer, ggml_hrx_tensor_offset(node), size, &pattern, pattern_size));
+    const hrx_graph_fill_buffer_node_attrs_t attrs = {
+        { bctx->buffer, ggml_hrx_tensor_offset(node), size }, pattern, pattern_size,
+    };
+    ggml_hrx_batch & batch = *ctx->batch;
+    if (!batch.prepare(&attrs.dst, 1, 0)) {
+        return false;
+    }
+    return GGML_HRX_CHECK(hrx_graph_add_fill_buffer_node(batch.graph, batch.deps.data(), batch.deps.size(), &attrs,
+                                                        &batch.commands.back().node));
 }
 
 static bool ggml_hrx_compute_node(ggml_backend_hrx_context * ctx, const ggml_tensor * node) {
@@ -626,6 +733,16 @@ static enum ggml_status ggml_backend_hrx_graph_compute(ggml_backend_t backend, g
         return GGML_STATUS_FAILED;
     }
 
+    if (!ctx->submitted.empty()) {
+        hrx_semaphore_t timeline;
+        uint64_t        completed;
+        if (!GGML_HRX_CHECK(hrx_stream_get_semaphore(ctx->stream, &timeline)) ||
+            !GGML_HRX_CHECK(hrx_semaphore_query(timeline, &completed))) {
+            return GGML_STATUS_FAILED;
+        }
+        ggml_hrx_retire_batches(ctx, completed);
+    }
+    ggml_hrx_batch batch(ctx);
     for (int i = 0; i < cgraph->n_nodes; i++) {
         const ggml_tensor * node = cgraph->nodes[i];
         if (ggml_is_empty(node) || ggml_op_is_empty(node->op) || (node->flags & GGML_TENSOR_FLAG_COMPUTE) == 0) {
@@ -638,17 +755,13 @@ static enum ggml_status ggml_backend_hrx_graph_compute(ggml_backend_t backend, g
         if (++n_pending >= n_submit) {
             n_pending = 0;
             n_submit  = std::min(2 * n_submit, tune->nodes_per_submit);
-            if (!GGML_HRX_CHECK(hrx_stream_flush(ctx->stream))) {
+            if (!batch.submit()) {
                 return GGML_STATUS_FAILED;
             }
         }
     }
 
-    // synchronize waits for the graph.
-    if (!GGML_HRX_CHECK(hrx_stream_flush(ctx->stream))) {
-        return GGML_STATUS_FAILED;
-    }
-    return GGML_STATUS_SUCCESS;
+    return batch.submit() ? GGML_STATUS_SUCCESS : GGML_STATUS_FAILED;
 }
 
 static const ggml_backend_i ggml_backend_hrx_interface = {

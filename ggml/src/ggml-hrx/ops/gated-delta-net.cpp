@@ -160,5 +160,5 @@ bool ggml_hrx_op_gated_delta_net(ggml_backend_hrx_context * ctx, const ggml_tens
             pgbs[1], pgbs[2], pgbs[3], replay ? (int64_t) (ggml_nbytes(pgb) / 4) : 1,
             replay ? ggml_nelements(n_rep) : 1,
         },
-        { q, k, v, g, beta, state, node, replay ? pk : q, replay ? pv : q, replay ? pgb : q, replay ? n_rep : q });
+        { q, k, v, g, beta, state, node, replay ? pk : q, replay ? pv : q, replay ? pgb : q, replay ? n_rep : q }, 6);
 }
