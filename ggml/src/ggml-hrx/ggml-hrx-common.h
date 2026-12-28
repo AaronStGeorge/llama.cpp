@@ -77,6 +77,19 @@ struct ggml_backend_hrx_context {
     size_t                     readback_used   = 0;
     bool                       readback_failed = false;
     std::vector<readback_copy> readback_copies;
+
+    // Grow-only device scratch for op partial results. Old buffers stay alive until the context is freed.
+    std::vector<ggml_backend_buffer_t> scratch;
+    ggml_tensor                        scratch_tensor = {};
+    uint64_t                           scratch_uses   = 0; // Calls of ggml_hrx_scratch.
+
+    // The last int8 activations of a MUL_MAT. The next MUL_MAT reuses them if it reads the same input and nothing ran between.
+    bool         q8_valid = false;
+    const void * q8_src   = nullptr;
+    const void * q8_data  = nullptr;
+    int64_t      q8_k     = 0;
+    int64_t      q8_rows  = 0;
+    uint64_t     q8_epoch = 0;
 };
 
 // Logs a failed status and returns false. It frees the status.
@@ -94,6 +107,10 @@ bool ggml_hrx_dispatch(ggml_backend_hrx_context *         ctx,
                        const std::vector<int64_t> &       workload,
                        const std::vector<int64_t> &       scalars,
                        const std::vector<const ggml_tensor *> & buffers);
+
+// Returns a device scratch tensor of at least size bytes. Its contents do not persist between ops.
+// Returns nullptr on failure.
+const ggml_tensor * ggml_hrx_scratch(ggml_backend_hrx_context * ctx, size_t size);
 
 inline bool ggml_hrx_elem_strides(const ggml_tensor * t, int64_t s[GGML_MAX_DIMS]) {
     const size_t ts = ggml_type_size(t->type);

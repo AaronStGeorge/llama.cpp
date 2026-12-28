@@ -4,6 +4,27 @@ set(GGML_HRX_KERNEL_SOURCES
     rows/set_rows_f32.loom
     matmul/mul_mat.loom
     matmul/mul_mat_wmma.loom
+    copy/concat_f32.loom
+    copy/pad_f32.loom
+    elementwise/binary_f32.loom
+    elementwise/swiglu_f32.loom
+    elementwise/unary_f32.loom
+    norm/l2_norm_f32.loom
+    norm/rms_norm_f32.loom
+    rope/rope_f32.loom
+    rows/get_rows_f32.loom
+    rows/get_rows_q4_k.loom
+    softmax/soft_max_f32.loom
+    matmul/x_f16.loom
+    matmul/mul_mat_q8.loom
+    matmul/mul_mat_xk.loom
+    matmul/mul_mat_xk8.loom
+    matmul/q8_act.loom
+    flash_attn/flash_attn_ext_f32_f16.loom
+    flash_attn/flash_attn_ext_f32_f16_wmma.loom
+    flash_attn/flash_attn_ext_reduce_f32.loom
+    gated_delta_net/gated_delta_net_f32.loom
+    ssm_conv/ssm_conv_f32.loom
 )
 
 set(GGML_HRX_KERNEL_LIBS
@@ -13,6 +34,15 @@ set(GGML_HRX_KERNEL_LIBS
     motifs/q4_0.loom
     matmul/lib/mm_wmma.loom
     motifs/wmma.loom
+    motifs/reduce.loom
+    motifs/float.loom
+    motifs/iq3_s.loom
+    motifs/iq4.loom
+    motifs/kq.loom
+    motifs/q3_k.loom
+    motifs/q6_k.loom
+    motifs/q8_0.loom
+    motifs/flash_attn.loom
 )
 
 # The device architectures. Each one gets a .loomb file of its target records. The names must match the loom_target values in ggml-hrx-arch.cpp.

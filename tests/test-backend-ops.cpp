@@ -14752,6 +14752,25 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
 
+    // Multi-column matvec on the K and quantization types of Qwen3.8-27B: K split into several chunks, odd row counts.
+    for (ggml_type type_a : { GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q8_0, GGML_TYPE_IQ4_XS,
+                              GGML_TYPE_IQ4_NL, GGML_TYPE_Q3_K, GGML_TYPE_IQ3_S }) {
+        for (int n = 2; n <= 8; ++n) {
+            for (int64_t k : { 5120, 6144, 17408 }) {
+                test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 133, n, k, { 1, 1 }, { 1, 1 }));
+            }
+        }
+    }
+
+    // Integer dot multi-column kernels: batched inputs with broadcast and a K of 4 superblocks (one K chunk).
+    for (ggml_type type_a : { GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q8_0, GGML_TYPE_IQ4_XS,
+                              GGML_TYPE_IQ4_NL, GGML_TYPE_Q3_K }) {
+        for (int n : { 3, 4, 5, 8 }) {
+            test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 100, n, 1024, { 2, 3 }, { 2, 1 }));
+            test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 17, n, 2560, { 1, 1 }, { 1, 1 }));
+        }
+    }
+
     // The SYCL backend picks between one and two output rows per subgroup by row count when there
     // are two destination columns (Q4_K_MMVQ_ROW_PAIR_MIN_NROWS in ggml-sycl/mmvq.cpp). Cover both
     // sides of that boundary, including an odd row count above it for the row-pair tail.
@@ -17024,6 +17043,22 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
         test_cases.emplace_back(new test_get_rows(GGML_TYPE_F16, 2560, 65536, r, 1, 1, false));
     }
 
+    // Qwen3.8 27B: Q4_K token embedding (248320 x 5120) for one token, an MTP verify batch and a prefill batch
+    for (int r : {1, 4, 2048}) {
+        test_cases.emplace_back(new test_get_rows(GGML_TYPE_Q4_K, 5120, 248320, r, 1, 1, false));
+    }
+
+    // Qwen3.8 27B: L2 norm of the 16 q/k heads of 128 values, PAD of the decode row and of a batch
+    for (int n : {1, 4, 512}) {
+        test_cases.emplace_back(new test_l2_norm(GGML_TYPE_F32, { 128, 16, n, 1 }, 1e-6f, false, false));
+        test_cases.emplace_back(new test_pad(GGML_TYPE_F32, { 5120, n, 1, 1 }, 3, 0, false));
+    }
+
+    // Qwen3.8 27B MTP verify: gated delta net replay of 1 to 4 pending tokens
+    for (int64_t n_pend : {1, 2, 4}) {
+        test_cases.emplace_back(new test_gated_delta_net_replay(16, 128, 4, 1, 3, false, n_pend, false));
+    }
+
     // LoRA at prefill: B is [rank, n_out], so K = rank
     for (int64_t k : {16, 32, 48, 64}) {
         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32, 2048, 512, k, {1, 1}, {1, 1}));
@@ -17439,6 +17474,13 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
     test_cases.emplace_back(new test_flash_attn_ext(40, 40, 16, {1, 1}, 5776, 5776, false, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
     // Same for the Qwen2.5-VL head size
     test_cases.emplace_back(new test_flash_attn_ext(80, 80, 16, {1, 1}, 4096, 4096, false, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
+
+    // Qwen3.8 27B full attention decode and MTP draft verify across KV depths.
+    for (int64_t kv : {8192, 32768, 131072}) {
+        for (int64_t nq : {1, 4}) {
+            test_cases.emplace_back(new test_flash_attn_ext(256, 256, 4, {6, 1}, kv, nq, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
+        }
+    }
 
     // GCN sparse attention break-even for multiple query tokens.
     for (int64_t kv : {16384, 32768, 65536}) {

@@ -375,6 +375,29 @@ bool ggml_hrx_dispatch(ggml_backend_hrx_context * ctx, ggml_hrx_kernel * kernel,
                                               constants.data(), constants.size(), refs.data(), refs.size(), 0));
 }
 
+const ggml_tensor * ggml_hrx_scratch(ggml_backend_hrx_context * ctx, size_t size) {
+    ctx->scratch_uses++;
+    if (ctx->scratch.empty() || ggml_backend_buffer_get_size(ctx->scratch.back()) < size) {
+        // Dispatches in flight can use the old buffer. The context frees it at the end.
+        size = std::max(size, 2 * (ctx->scratch.empty() ? 0 : ggml_backend_buffer_get_size(ctx->scratch.back())));
+        ggml_backend_buffer_t buffer = ggml_backend_buft_alloc_buffer(&ctx->device->buft, size);
+        if (buffer == nullptr) {
+            return nullptr;
+        }
+        ctx->scratch.push_back(buffer);
+        ggml_tensor & t = ctx->scratch_tensor;
+        t               = {};
+        t.type          = GGML_TYPE_I8;
+        t.buffer        = buffer;
+        t.data          = ggml_backend_buffer_get_base(buffer);
+        t.ne[0]         = (int64_t) size;
+        t.ne[1] = t.ne[2] = t.ne[3] = 1;
+        t.nb[0]         = 1;
+        t.nb[1] = t.nb[2] = t.nb[3] = size;
+    }
+    return &ctx->scratch_tensor;
+}
+
 static ggml_guid_t ggml_backend_hrx_guid() {
     static ggml_guid guid = { 0xd2, 0x3d, 0x72, 0x83, 0xb2, 0x82, 0x4d, 0xe0, 0x8a, 0x3e, 0x21, 0x1d, 0x68, 0x87, 0x2f, 0x4b };
     return &guid;
@@ -441,6 +464,9 @@ static void ggml_backend_hrx_free(ggml_backend_t backend) {
     GGML_HRX_CHECK(hrx_stream_synchronize(ctx->stream));
     hrx_stream_release(ctx->stream);
     ggml_hrx_readback_release(ctx);
+    for (ggml_backend_buffer_t buffer : ctx->scratch) {
+        ggml_backend_buffer_free(buffer);
+    }
     delete ctx;
     delete backend;
 }
@@ -451,6 +477,7 @@ static void ggml_backend_hrx_synchronize(ggml_backend_t backend) {
 
 // Make the backend stream wait for the uploads recorded in buffer_stream.
 static bool ggml_hrx_wait_uploads(ggml_backend_hrx_context * ctx) {
+    ctx->q8_valid = false;
     ggml_hrx_device_context * dev = ctx->device;
     hrx_timeline_point_t      point;
     {
@@ -557,14 +584,34 @@ static bool ggml_hrx_op_fill(ggml_backend_hrx_context * ctx, const ggml_tensor *
 }
 
 static bool ggml_hrx_compute_node(ggml_backend_hrx_context * ctx, const ggml_tensor * node) {
+    if (node->op != GGML_OP_MUL_MAT) {
+        ctx->q8_valid = false;
+    }
     switch (node->op) {
-        case GGML_OP_FILL:     return ggml_hrx_op_fill(ctx, node);
+        case GGML_OP_FILL:            return ggml_hrx_op_fill(ctx, node);
+        case GGML_OP_ADD:
+        case GGML_OP_SUB:
+        case GGML_OP_MUL:
+        case GGML_OP_DIV:             return ggml_hrx_op_binary(ctx, node);
+        case GGML_OP_SCALE:           return ggml_hrx_op_scale(ctx, node);
+        case GGML_OP_UNARY:           return ggml_hrx_op_unary(ctx, node);
+        case GGML_OP_GLU:             return ggml_hrx_op_glu(ctx, node);
         case GGML_OP_CPY:
         case GGML_OP_DUP:
-        case GGML_OP_CONT:     return ggml_hrx_op_cpy(ctx, node);
-        case GGML_OP_SET_ROWS: return ggml_hrx_op_set_rows(ctx, node);
-        case GGML_OP_MUL_MAT:  return ggml_hrx_op_mul_mat(ctx, node);
-        default:               return false;
+        case GGML_OP_CONT:            return ggml_hrx_op_cpy(ctx, node);
+        case GGML_OP_CONCAT:          return ggml_hrx_op_concat(ctx, node);
+        case GGML_OP_PAD:             return ggml_hrx_op_pad(ctx, node);
+        case GGML_OP_GET_ROWS:        return ggml_hrx_op_get_rows(ctx, node);
+        case GGML_OP_SET_ROWS:        return ggml_hrx_op_set_rows(ctx, node);
+        case GGML_OP_RMS_NORM:        return ggml_hrx_op_rms_norm(ctx, node);
+        case GGML_OP_L2_NORM:         return ggml_hrx_op_l2_norm(ctx, node);
+        case GGML_OP_SOFT_MAX:        return ggml_hrx_op_soft_max(ctx, node);
+        case GGML_OP_ROPE:            return ggml_hrx_op_rope(ctx, node);
+        case GGML_OP_MUL_MAT:         return ggml_hrx_op_mul_mat(ctx, node);
+        case GGML_OP_FLASH_ATTN_EXT:  return ggml_hrx_op_flash_attn_ext(ctx, node);
+        case GGML_OP_SSM_CONV:        return ggml_hrx_op_ssm_conv(ctx, node);
+        case GGML_OP_GATED_DELTA_NET: return ggml_hrx_op_gated_delta_net(ctx, node);
+        default:                      return false;
     }
 }
 
@@ -688,14 +735,31 @@ static bool ggml_backend_hrx_device_supports_op(ggml_backend_dev_t dev, const gg
         case GGML_OP_VIEW:
         case GGML_OP_RESHAPE:
         case GGML_OP_PERMUTE:
-        case GGML_OP_TRANSPOSE: return true;
-        case GGML_OP_FILL:      return ggml_hrx_supports_fill(op);
+        case GGML_OP_TRANSPOSE:       return true;
+        case GGML_OP_FILL:            return ggml_hrx_supports_fill(op);
+        case GGML_OP_ADD:
+        case GGML_OP_SUB:
+        case GGML_OP_MUL:
+        case GGML_OP_DIV:             return ggml_hrx_supports_binary(ctx, op);
+        case GGML_OP_SCALE:           return ggml_hrx_supports_scale(ctx, op);
+        case GGML_OP_UNARY:           return ggml_hrx_supports_unary(ctx, op);
+        case GGML_OP_GLU:             return ggml_hrx_supports_glu(ctx, op);
         case GGML_OP_CPY:
         case GGML_OP_DUP:
-        case GGML_OP_CONT:      return ggml_hrx_supports_cpy(ctx, op);
-        case GGML_OP_SET_ROWS:  return ggml_hrx_supports_set_rows(ctx, op);
-        case GGML_OP_MUL_MAT:   return ggml_hrx_supports_mul_mat(ctx, op);
-        default:                return false;
+        case GGML_OP_CONT:            return ggml_hrx_supports_cpy(ctx, op);
+        case GGML_OP_CONCAT:          return ggml_hrx_supports_concat(ctx, op);
+        case GGML_OP_PAD:             return ggml_hrx_supports_pad(ctx, op);
+        case GGML_OP_GET_ROWS:        return ggml_hrx_supports_get_rows(ctx, op);
+        case GGML_OP_SET_ROWS:        return ggml_hrx_supports_set_rows(ctx, op);
+        case GGML_OP_RMS_NORM:        return ggml_hrx_supports_rms_norm(ctx, op);
+        case GGML_OP_L2_NORM:         return ggml_hrx_supports_l2_norm(ctx, op);
+        case GGML_OP_SOFT_MAX:        return ggml_hrx_supports_soft_max(ctx, op);
+        case GGML_OP_ROPE:            return ggml_hrx_supports_rope(ctx, op);
+        case GGML_OP_MUL_MAT:         return ggml_hrx_supports_mul_mat(ctx, op);
+        case GGML_OP_FLASH_ATTN_EXT:  return ggml_hrx_supports_flash_attn_ext(ctx, op);
+        case GGML_OP_SSM_CONV:        return ggml_hrx_supports_ssm_conv(ctx, op);
+        case GGML_OP_GATED_DELTA_NET: return ggml_hrx_supports_gated_delta_net(ctx, op);
+        default:                      return false;
     }
 }
 
@@ -839,6 +903,10 @@ static std::unique_ptr<ggml_hrx_device_context> ggml_hrx_init_device(hrx_device_
     }
     if (!GGML_HRX_CHECK(hrx_stream_create(ctx->stream_queue, 0, &ctx->buffer_stream))) {
         return nullptr;
+    }
+    {
+        const ggml_hrx_mul_mat_precision_tune & p = ctx->tune->mul_mat_precision;
+        GGML_LOG_INFO("ggml_hrx: %s %s: int8 activations vec=%s xk=%s\n", ctx->name.c_str(), info->name, p.act_int8_vec ? "on" : "off", p.act_int8_xk ? "on" : "off");
     }
     return ctx;
 }
